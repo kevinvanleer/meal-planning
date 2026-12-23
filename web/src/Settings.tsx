@@ -1,0 +1,321 @@
+import { useState } from 'react';
+import { api } from './api.ts';
+import { authEnabled } from './auth.ts';
+import { CUISINES, label, METHODS, OFF_REASONS, weekdayName } from './format.ts';
+import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
+import { RecipePicker } from './RecipePicker.tsx';
+import { attempt } from './toast.ts';
+import type { Account, Household, Recipe, TemplateDay } from './types.ts';
+import { Chips, Pending, useBusy, useLoad } from './ui.tsx';
+
+export function Settings({ account, reload, onSignOut }: { account: Account; reload: () => unknown; onSignOut: () => void }) {
+  const change = async (work: () => Promise<unknown>) => {
+    const saved = await attempt(work);
+    await reload();
+    return saved;
+  };
+  return (
+    <>
+      <h1>Settings</h1>
+      <HouseholdForm household={account.household!} change={change} />
+      <section>
+        <h2>People</h2>
+        {account.members.map((member) => (
+          <MemberCard
+            key={member.id}
+            member={member}
+            save={(draft) => void change(() => api(`/members/${member.id}`, 'PATCH', draft))}
+            remove={() => {
+              if (window.confirm(`Remove ${member.name}?`)) void change(() => api(`/members/${member.id}`, 'DELETE'));
+            }}
+          />
+        ))}
+        <NewMember add={(draft) => change(() => api('/members', 'POST', draft))} />
+      </section>
+      <Tastes household={account.household!} change={change} />
+      <Template />
+      <Pantry />
+      <Invites ownEmail={account.user.email} />
+      {authEnabled ? (
+        <>
+          <p className="muted">Signed in as {account.user.email}</p>
+          <button className="wide" onClick={onSignOut}>
+            Sign out
+          </button>
+        </>
+      ) : (
+        <p className="muted">Local development: signed in as {account.user.email}</p>
+      )}
+    </>
+  );
+}
+
+type Change = (work: () => Promise<unknown>) => Promise<boolean>;
+
+function HouseholdForm({ household, change }: { household: Household; change: Change }) {
+  const [name, setName] = useState(household.name);
+  const [servings, setServings] = useState(household.defaultServings);
+  return (
+    <form
+      className="card"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void change(() => api('/household', 'PATCH', { name: name.trim(), defaultServings: servings }));
+      }}
+    >
+      <h2>Household</h2>
+      <label>
+        Name
+        <input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <label>
+        Servings per meal
+        <input type="number" min={1} max={50} required value={servings} onChange={(event) => setServings(Number(event.target.value))} />
+      </label>
+      <button>Save</button>
+    </form>
+  );
+}
+
+function NewMember({ add }: { add: (draft: typeof emptyMember) => Promise<boolean> }) {
+  const [draft, setDraft] = useState(emptyMember);
+  return (
+    <details className="card">
+      <summary>Add a person</summary>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (await add(draft)) setDraft(emptyMember);
+        }}
+      >
+        <MemberFields member={draft} onChange={setDraft} />
+        <button className="primary">Add</button>
+      </form>
+    </details>
+  );
+}
+
+function Tastes({ household, change }: { household: Household; change: Change }) {
+  const [taste, setTaste] = useState(household.tasteText ?? '');
+  const options = [...new Set([...CUISINES, ...household.cuisines])];
+  return (
+    <section className="card">
+      <h2>Tastes</h2>
+      <Chips
+        options={options}
+        selected={household.cuisines}
+        format={label}
+        onChange={(cuisines) => void change(() => api('/household', 'PATCH', { cuisines }))}
+      />
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void change(() => api('/household', 'PATCH', { tasteText: taste.trim() || null }));
+        }}
+      >
+        <label>
+          What do you like to eat?
+          <textarea rows={3} maxLength={2000} value={taste} onChange={(event) => setTaste(event.target.value)} />
+        </label>
+        <button>Save tastes</button>
+      </form>
+    </section>
+  );
+}
+
+function Template() {
+  const { data, error, reload } = useLoad(async () => {
+    const [{ days }, { recipes }] = await Promise.all([
+      api<{ days: TemplateDay[] }>('/template'),
+      api<{ recipes: Recipe[] }>('/recipes'),
+    ]);
+    return { days, recipes };
+  }, 'template');
+  const [picking, setPicking] = useState<number | null>(null);
+  const [busy, run] = useBusy();
+  const save = (weekday: number, body: object) =>
+    run(async () => {
+      await attempt(() => api(`/template/${weekday}`, 'PUT', body));
+      await reload();
+    });
+
+  const tagOptions = () => {
+    const found = data!.recipes.flatMap((recipe) => recipe.tags);
+    return (
+      [
+        ['cuisine', CUISINES],
+        ['method', METHODS],
+        ['protein', []],
+      ] as const
+    ).flatMap(([kind, base]) =>
+      [...new Set([...base, ...found.filter((tag) => tag.kind === kind).map((tag) => tag.value)])].map(
+        (value) => `${kind}:${value}`,
+      ),
+    );
+  };
+
+  const choose = (weekday: number, value: string) => {
+    if (value === 'free') void save(weekday, { kind: 'free' });
+    else if (value === 'off') void save(weekday, { kind: 'off', offReason: OFF_REASONS[0] });
+    else if (value === 'recipe') setPicking(weekday);
+    else {
+      const [tagKind, tagValue] = value.split(':');
+      void save(weekday, { kind: 'tag', tagKind, tagValue });
+    }
+  };
+
+  return (
+    <section className="card">
+      <h2>Week template</h2>
+      <p className="muted">Applied when you fill empty days.</p>
+      {!data ? (
+        <Pending error={error} retry={reload} />
+      ) : (
+        data.days.map((day) => {
+          const pinned = data.recipes.find((recipe) => recipe.id === day.recipeId);
+          const value = day.kind === 'tag' ? `${day.tagKind}:${day.tagValue}` : day.kind;
+          const options = tagOptions();
+          return (
+            <div key={day.weekday} className="template-day">
+              <label>
+                {weekdayName(day.weekday)}
+                <select value={value} disabled={busy} onChange={(event) => choose(day.weekday, event.target.value)}>
+                  <option value="free">Anything</option>
+                  <option value="recipe">{pinned ? pinned.name : 'A specific recipe…'}</option>
+                  <option value="off">Not cooking</option>
+                  <optgroup label="A kind of meal">
+                    {(day.kind === 'tag' && !options.includes(value) ? [value, ...options] : options).map((option) => (
+                      <option key={option} value={option}>
+                        {option.split(':').map(label).join(': ')}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </label>
+              {day.kind === 'recipe' && (
+                <button className="link" onClick={() => setPicking(day.weekday)}>
+                  Change recipe
+                </button>
+              )}
+              {day.kind === 'off' && (
+                <label>
+                  Reason
+                  <input
+                    key={day.offReason}
+                    defaultValue={day.offReason ?? ''}
+                    maxLength={200}
+                    list="off-reasons"
+                    onBlur={(event) => {
+                      const offReason = event.target.value.trim() || null;
+                      if (offReason !== day.offReason) void save(day.weekday, { kind: 'off', offReason });
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          );
+        })
+      )}
+      <datalist id="off-reasons">
+        {OFF_REASONS.map((reason) => (
+          <option key={reason} value={reason} />
+        ))}
+      </datalist>
+      {picking !== null && (
+        <RecipePicker
+          title={`Every ${weekdayName(picking)}`}
+          onClose={() => setPicking(null)}
+          onPick={(recipe) => {
+            setPicking(null);
+            void save(picking, { kind: 'recipe', recipeId: recipe.id });
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function Pantry() {
+  const { data, error, reload } = useLoad(
+    () => api<{ staples: { ingredientId: number; name: string }[] }>('/pantry'),
+    'pantry',
+  );
+  return (
+    <section className="card">
+      <h2>Pantry staples</h2>
+      <p className="muted">Never added to the grocery list. To add one, open Grocery, tap Edit items, then "Always have it".</p>
+      {!data && <Pending error={error} retry={reload} />}
+      <ul className="list">
+        {data?.staples.map((staple) => (
+          <li key={staple.ingredientId} className="row spread">
+            <span>{staple.name}</span>
+            <button
+              className="quiet"
+              aria-label={`Remove ${staple.name} from staples`}
+              onClick={async () => {
+                await attempt(() => api(`/pantry/${staple.ingredientId}`, 'DELETE'));
+                await reload();
+              }}
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function Invites({ ownEmail }: { ownEmail: string }) {
+  const { data, error, reload } = useLoad(
+    () => api<{ invites: { email: string; accepted: boolean }[] }>('/invites'),
+    'invites',
+  );
+  const [email, setEmail] = useState('');
+  const change = async (work: () => Promise<unknown>) => {
+    const saved = await attempt(work);
+    await reload();
+    return saved;
+  };
+  return (
+    <section className="card">
+      <h2>Invites</h2>
+      {!data && <Pending error={error} retry={reload} />}
+      {data?.invites.length === 0 && <p className="muted">Invite someone to share the plan and grocery list.</p>}
+      <ul className="list">
+        {data?.invites.map((invite) => (
+          <li key={invite.email} className="row spread">
+            <span className="email">
+              {invite.email}
+              <small className="muted">{invite.accepted ? 'Joined' : 'Invited'}</small>
+            </span>
+            {invite.email !== ownEmail && (
+              <button
+                className="quiet"
+                aria-label={`Remove invite for ${invite.email}`}
+                onClick={() => {
+                  if (!window.confirm(`Remove ${invite.email}? They lose access to this household.`)) return;
+                  void change(() => api(`/invites/${encodeURIComponent(invite.email)}`, 'DELETE'));
+                }}
+              >
+                Remove
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (await change(() => api('/invites', 'POST', { email }))) setEmail('');
+        }}
+      >
+        <label>
+          Email
+          <input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
+        </label>
+        <button>Invite</button>
+      </form>
+    </section>
+  );
+}

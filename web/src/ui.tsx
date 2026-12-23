@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { errorMessage } from './api.ts';
+import { addDays, mondayOf, shortDate, today } from './format.ts';
+import { onToast } from './toast.ts';
+
+export function useLoad<T>(load: () => Promise<T>, key: string) {
+  const [state, setState] = useState<{ key: string; data?: T; error?: string }>({ key });
+  const latest = useRef(0);
+  const loader = useRef(load);
+  loader.current = load;
+
+  const reload = useCallback(async () => {
+    const run = ++latest.current;
+    try {
+      const data = await loader.current();
+      if (run === latest.current) setState({ key, data });
+    } catch (error) {
+      if (run === latest.current) {
+        setState((previous) => ({ ...(previous.key === key && previous), key, error: errorMessage(error) }));
+      }
+    }
+  }, [key]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const current = state.key === key ? state : { key };
+  return { data: current.data, error: current.error, reload };
+}
+
+export function Pending({ error, retry }: { error?: string; retry: () => unknown }) {
+  if (!error) return <p className="muted status">Loading…</p>;
+  return (
+    <div className="status" role="alert">
+      <p>{error}</p>
+      <button onClick={() => void retry()}>Try again</button>
+    </div>
+  );
+}
+
+export function useBusy() {
+  const [busy, setBusy] = useState(false);
+  const run = useCallback(async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await work();
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  return [busy, run] as const;
+}
+
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!ref.current?.open) ref.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={ref} onClose={onClose} aria-label={title}>
+      <header className="row spread">
+        <h2>{title}</h2>
+        <button className="quiet" onClick={onClose}>
+          Close
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+export function WeekNav({ monday, onChange }: { monday: string; onChange: (monday: string) => void }) {
+  const current = mondayOf(today());
+  return (
+    <nav className="week-nav" aria-label="Week">
+      <button aria-label="Previous week" onClick={() => onChange(addDays(monday, -7))}>
+        ‹
+      </button>
+      <div>
+        <strong>
+          {shortDate(monday)} – {shortDate(addDays(monday, 6))}
+        </strong>
+        {monday === current ? (
+          <span className="muted">This week</span>
+        ) : (
+          <button className="link" onClick={() => onChange(current)}>
+            Back to this week
+          </button>
+        )}
+      </div>
+      <button aria-label="Next week" onClick={() => onChange(addDays(monday, 7))}>
+        ›
+      </button>
+    </nav>
+  );
+}
+
+export function Chips({
+  options,
+  selected,
+  onChange,
+  format,
+}: {
+  options: string[];
+  selected: string[];
+  onChange: (selected: string[]) => void;
+  format: (option: string) => string;
+}) {
+  return (
+    <div className="chips">
+      {options.map((option) => {
+        const on = selected.includes(option);
+        return (
+          <button
+            type="button"
+            key={option}
+            className="chip"
+            aria-pressed={on}
+            onClick={() => onChange(on ? selected.filter((value) => value !== option) : [...selected, option])}
+          >
+            {format(option)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Toasts() {
+  const [message, setMessage] = useState('');
+  useEffect(() => onToast(setMessage), []);
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(''), 4000);
+    return () => clearTimeout(timer);
+  }, [message]);
+  return (
+    <div className="toast-region" role="status">
+      {message && <p className="toast">{message}</p>}
+    </div>
+  );
+}

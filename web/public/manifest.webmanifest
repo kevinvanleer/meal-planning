@@ -1,0 +1,10 @@
+{
+  "name": "Cumin",
+  "short_name": "Cumin",
+  "description": "Family meal planning",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf6ef",
+  "theme_color": "#8a5200",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

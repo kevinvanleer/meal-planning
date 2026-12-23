@@ -1,0 +1,80 @@
+import { idToken } from './auth.ts';
+
+type ErrorBody = { error?: string; checkedBy?: string | null };
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  body: ErrorBody;
+
+  constructor(status: number, body: ErrorBody) {
+    super(body.error ?? `http_${status}`);
+    this.status = status;
+    this.code = this.message;
+    this.body = body;
+  }
+}
+
+export async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = await idToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(0, { error: 'offline' });
+  }
+  if (!response.ok && response.status !== 304) {
+    throw new ApiError(response.status, (await response.json().catch(() => ({}))) as ErrorBody);
+  }
+  return response;
+}
+
+export async function api<T = void>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const init: RequestInit = { method };
+  if (body instanceof Blob) {
+    init.body = body;
+    init.headers = { 'Content-Type': body.type };
+  } else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    init.headers = { 'Content-Type': 'application/json' };
+  }
+  const response = await request(path, init);
+  return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+const MESSAGES: Record<string, string> = {
+  offline: "You're offline. Try again when you have a connection.",
+  unauthenticated: 'Your sign-in expired. Sign out and back in.',
+  no_recipe: "Couldn't find a recipe there. Try a screenshot, or type it in.",
+  invalid_url: "That doesn't look like a web address.",
+  blocked_url: "That address isn't allowed. Use a public recipe page.",
+  fetch_failed: "Couldn't load that page. The site may block imports; try a screenshot instead.",
+  too_large: 'That page or file is too large.',
+  file_too_large: 'That file is over 10 MB.',
+  unsupported_type: 'Use a PDF, PNG, JPEG or WebP file.',
+  unsupported_file_type: 'Use a PDF, PNG, JPEG or WebP file.',
+  empty_file: 'That file is empty.',
+  import_cap_reached: "You've reached this month's import limit.",
+  model_failed: 'The recipe reader is unavailable right now. Try again in a minute.',
+  invalid_model_response: "The recipe reader couldn't make sense of that. Try again.",
+  importer_failed: 'The recipe reader is unavailable right now. Try again in a minute.',
+  name_taken: 'You already have a recipe with that name.',
+  no_candidate: 'No other recipe fits that day. Add more recipes.',
+  not_found: 'That item no longer exists. Refresh and try again.',
+  recipe_not_found: 'That recipe no longer exists.',
+  option_unavailable: 'The plan changed. Pick an option again.',
+  belongs_to_another_household: 'That person already belongs to another household.',
+  invalid_request: 'Something in that form is not valid.',
+  not_configured: "Instacart isn't set up yet.",
+  cannot_remove_self: "You can't remove your own invite.",
+  body_too_large: 'That is too much text to save.',
+  nothing_to_buy: 'Everything on the list is already checked off.',
+  instacart_failed: "Instacart didn't respond. Try again later.",
+};
+
+export function errorMessage(error: unknown): string {
+  const code = error instanceof ApiError ? error.code : '';
+  return MESSAGES[code] ?? 'Something went wrong. Please try again.';
+}
