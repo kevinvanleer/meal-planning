@@ -1,0 +1,16 @@
+.git
+.github
+.claude
+.gcloudignore
+/www
+/terraform
+/docs
+/scripts
+**/node_modules
+**/dist
+**/.DS_Store
+**/*.db
+**/.env
+**/.env.*
+!web/.env.production
+www/.instacart-api-key
