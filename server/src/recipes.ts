@@ -1,0 +1,162 @@
+import type { Db } from './db.ts';
+import type { ParsedIngredient, ParsedRecipe } from './import/types.ts';
+import type { PlanningRecipe } from './planner.ts';
+
+export type RecipeSummary = {
+  id: number;
+  name: string;
+  sourceUrl: string | null;
+  servings: number;
+  rating: number | null;
+  active: boolean;
+  completeMeal: boolean;
+  lastCooked: string | null;
+  tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
+};
+
+export type RecipeDetail = RecipeSummary & {
+  instructions: string;
+  prepSteps: string[];
+  tips: string[];
+  ingredients: {
+    ingredientId: number | null;
+    name: string;
+    original: string;
+    quantity: number | null;
+    unit: string | null;
+    optional: boolean;
+    aisle: string;
+    perishable: boolean;
+    allergens: string[];
+  }[];
+};
+
+const SUMMARY_COLUMNS = `
+  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active,
+  r.complete_meal AS "completeMeal",
+  (SELECT max(m.date) FROM meals m
+    WHERE m.recipe_id = r.id
+      AND (m.status = 'made' OR (m.status = 'planned' AND m.date < CURRENT_DATE))) AS "lastCooked",
+  COALESCE((SELECT json_agg(json_build_object(
+      'kind', t.kind, 'value', t.value, 'confidence', t.confidence, 'verified', t.verified)
+      ORDER BY t.kind, t.value)
+    FROM recipe_tags t WHERE t.recipe_id = r.id), '[]') AS tags`;
+
+const INGREDIENTS_COLUMN = `
+  COALESCE((SELECT json_agg(json_build_object(
+      'ingredientId', ri.ingredient_id, 'name', COALESCE(i.name, ri.original), 'original', ri.original,
+      'quantity', ri.quantity, 'unit', ri.unit, 'optional', ri.optional,
+      'aisle', COALESCE(i.aisle, 'other'), 'perishable', COALESCE(i.perishable, false),
+      'allergens', COALESCE(i.allergens, '{}'))
+      ORDER BY ri.position, ri.id)
+    FROM recipe_ingredients ri LEFT JOIN ingredients i ON i.id = ri.ingredient_id
+    WHERE ri.recipe_id = r.id), '[]') AS ingredients`;
+
+export async function listRecipes(db: Db, householdId: number): Promise<RecipeSummary[]> {
+  const { rows } = await db.query<RecipeSummary>(
+    `SELECT ${SUMMARY_COLUMNS} FROM recipes r WHERE r.household_id = $1 ORDER BY r.name`,
+    [householdId],
+  );
+  return rows;
+}
+
+export async function getRecipe(db: Db, householdId: number, id: number): Promise<RecipeDetail | undefined> {
+  const { rows } = await db.query<RecipeDetail>(
+    `SELECT ${SUMMARY_COLUMNS}, r.instructions, r.prep_steps AS "prepSteps", r.tips, ${INGREDIENTS_COLUMN}
+     FROM recipes r WHERE r.household_id = $1 AND r.id = $2`,
+    [householdId, id],
+  );
+  return rows[0];
+}
+
+export async function listPlanningRecipes(db: Db, householdId: number): Promise<PlanningRecipe[]> {
+  const { rows } = await db.query<PlanningRecipe>(
+    `SELECT ${SUMMARY_COLUMNS}, ${INGREDIENTS_COLUMN}
+     FROM recipes r WHERE r.household_id = $1 ORDER BY r.id`,
+    [householdId],
+  );
+  return rows;
+}
+
+export async function ownsRecipe(db: Db, householdId: number, id: number): Promise<boolean> {
+  const { rowCount } = await db.query('SELECT 1 FROM recipes WHERE household_id = $1 AND id = $2', [
+    householdId,
+    id,
+  ]);
+  return rowCount === 1;
+}
+
+const canonicalName = (ingredient: ParsedIngredient) => ingredient.name.trim().toLowerCase();
+
+async function upsertIngredients(db: Db, ingredients: ParsedIngredient[]): Promise<Map<string, number>> {
+  const ids = new Map<string, number>();
+  const inLockOrder = ingredients
+    .filter((ingredient) => canonicalName(ingredient) !== '')
+    .sort((a, b) => (canonicalName(a) < canonicalName(b) ? -1 : 1));
+  for (const ingredient of inLockOrder) {
+    const name = canonicalName(ingredient);
+    const { rows } = await db.query<{ id: number }>(
+      `INSERT INTO ingredients (name, aisle, perishable, allergens) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (name) DO UPDATE SET allergens = ARRAY(
+         SELECT DISTINCT unnest(ingredients.allergens || EXCLUDED.allergens) ORDER BY 1)
+       RETURNING id`,
+      [name, ingredient.aisle, ingredient.perishable, ingredient.allergens],
+    );
+    ids.set(name, rows[0]!.id);
+  }
+  return ids;
+}
+
+async function availableName(db: Db, householdId: number, name: string): Promise<string> {
+  const { rows } = await db.query<{ name: string }>('SELECT name FROM recipes WHERE household_id = $1', [
+    householdId,
+  ]);
+  const taken = new Set(rows.map((row) => row.name));
+  let candidate = name;
+  for (let suffix = 2; taken.has(candidate); suffix += 1) candidate = `${name} ${suffix}`;
+  return candidate;
+}
+
+export async function saveRecipe(db: Db, householdId: number, parsed: ParsedRecipe): Promise<number> {
+  const { rows } = await db.query<{ id: number }>(
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal)
+     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8
+     FROM households h WHERE h.id = $1
+     RETURNING id`,
+    [
+      householdId,
+      await availableName(db, householdId, parsed.name.trim()),
+      parsed.sourceUrl,
+      parsed.servings === null ? null : Math.max(1, Math.round(parsed.servings)),
+      parsed.instructions,
+      JSON.stringify(parsed.prepSteps),
+      JSON.stringify(parsed.tips),
+      parsed.completeMeal,
+    ],
+  );
+  const recipeId = rows[0]!.id;
+  const ingredientIds = await upsertIngredients(db, parsed.ingredients);
+  for (const [position, ingredient] of parsed.ingredients.entries()) {
+    await db.query(
+      `INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit, original, optional, position)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        recipeId,
+        ingredientIds.get(canonicalName(ingredient)) ?? null,
+        ingredient.quantity,
+        ingredient.unit,
+        ingredient.original,
+        ingredient.optional,
+        position,
+      ],
+    );
+  }
+  for (const tag of parsed.tags) {
+    await db.query(
+      `INSERT INTO recipe_tags (recipe_id, kind, value, confidence) VALUES ($1, $2, lower($3), $4)
+       ON CONFLICT DO NOTHING`,
+      [recipeId, tag.kind, tag.value, tag.confidence],
+    );
+  }
+  return recipeId;
+}

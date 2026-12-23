@@ -1,0 +1,32 @@
+import type { PlanningIngredient, PlanningRecipe } from '../src/planner.ts';
+
+export function ingredient(
+  ingredientId: number,
+  overrides: Partial<PlanningIngredient> = {},
+): PlanningIngredient {
+  return {
+    ingredientId,
+    name: `ingredient ${ingredientId}`,
+    optional: false,
+    perishable: false,
+    allergens: [],
+    ...overrides,
+  };
+}
+
+export function recipe(id: number, overrides: Partial<PlanningRecipe> = {}): PlanningRecipe {
+  return {
+    id,
+    name: `recipe ${id}`,
+    active: true,
+    rating: null,
+    lastCooked: null,
+    tags: [],
+    ingredients: [],
+    ...overrides,
+  };
+}
+
+export function tag(kind: string, value: string, verified = false) {
+  return { kind, value, verified };
+}

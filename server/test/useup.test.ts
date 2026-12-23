@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { rankUseUpOptions } from '../src/useup.ts';
+import type { UseUpInput, UseUpMeal } from '../src/useup.ts';
+import { ingredient, recipe } from './factories.ts';
+
+const perishable = (id: number) => ingredient(id, { perishable: true });
+const DEFERRED = recipe(1, { ingredients: [perishable(1), perishable(2), ingredient(9)] });
+const LIGHT = recipe(2, { ingredients: [perishable(3)] });
+const HEAVY = recipe(3, { ingredients: [perishable(4), perishable(5)] });
+const FULL_OVERLAP = recipe(4, { ingredients: [perishable(1), perishable(2), ingredient(20), ingredient(21)] });
+const PARTIAL_OVERLAP = recipe(5, { ingredients: [perishable(1)] });
+const UNRELATED = recipe(6, { ingredients: [ingredient(30)] });
+
+const planned = (date: string, recipeId: number | null): UseUpMeal => ({ date, recipeId, status: 'planned' });
+
+function input(overrides: Partial<UseUpInput> = {}): UseUpInput {
+  return {
+    deferredDate: '2027-01-08',
+    weekMeals: [
+      { date: '2027-01-08', recipeId: 1, status: 'deferred' },
+      planned('2027-01-09', 2),
+      planned('2027-01-10', 3),
+    ],
+    nextWeekOccupiedDates: [],
+    recipes: [DEFERRED, LIGHT, HEAVY, FULL_OVERLAP, PARTIAL_OVERLAP, UNRELATED],
+    suggestibleRecipeIds: [4, 5, 6],
+    stapleIngredientIds: [],
+    ...overrides,
+  };
+}
+
+const summarize = (result: ReturnType<typeof rankUseUpOptions>) =>
+  result.options.map((option) => [option.type, option.orphans.length, option.extraIngredients.length]);
+
+describe('rankUseUpOptions', () => {
+  it('ranks by waste, then by extra purchases', () => {
+    const result = rankUseUpOptions(input());
+    assert.deepEqual(result.orphans.map((item) => item.ingredientId), [1, 2]);
+    assert.deepEqual(summarize(result), [
+      ['recipe', 0, 2],
+      ['replace', 1, 0],
+      ['recipe', 1, 0],
+      ['carry_over', 2, 0],
+    ]);
+  });
+
+  it('puts an open night first and never offers an off night', () => {
+    const result = rankUseUpOptions(
+      input({
+        weekMeals: [{ date: '2027-01-08', recipeId: 1, status: 'deferred' }, planned('2027-01-09', null)],
+      }),
+    );
+    assert.deepEqual(
+      result.options.filter((option) => option.type === 'move').map((option) => option.date),
+      ['2027-01-10'],
+    );
+    assert.equal(result.options[0]!.type, 'move');
+  });
+
+  it('replaces the later meal with the fewest perishables whose next-week night is free', () => {
+    const replaced = (nextWeekOccupiedDates: string[]) =>
+      rankUseUpOptions(input({ nextWeekOccupiedDates })).options.flatMap((option) =>
+        option.type === 'replace' ? [[option.date, option.displacedTo]] : [],
+      );
+    assert.deepEqual(replaced([]), [['2027-01-09', '2027-01-16']]);
+    assert.deepEqual(replaced(['2027-01-16']), [['2027-01-10', '2027-01-17']]);
+    assert.deepEqual(replaced(['2027-01-16', '2027-01-17']), []);
+  });
+
+  it('does not count a perishable another remaining meal needs, or a staple as an extra', () => {
+    const shares = recipe(2, { ingredients: [perishable(1)] });
+    const result = rankUseUpOptions(
+      input({ recipes: [DEFERRED, shares, HEAVY, FULL_OVERLAP], stapleIngredientIds: [20] }),
+    );
+    assert.deepEqual(result.orphans.map((item) => item.ingredientId), [2]);
+    const alternative = result.options.find((option) => option.type === 'recipe');
+    assert.deepEqual(alternative?.extraIngredients, ['ingredient 21']);
+  });
+});

@@ -1,0 +1,130 @@
+import { Hono } from 'hono';
+import { etag } from 'hono/etag';
+import { z } from 'zod';
+import { lockHousehold, pool, tx } from '../db.ts';
+import {
+  checkItem,
+  getGroceryList,
+  getItem,
+  rebuildGroceryList,
+  touchList,
+  touchListOfItem,
+  uncheckItem,
+} from '../grocery.ts';
+import { fail, idSchema, mondaySchema, readBody, readParam } from '../http.ts';
+import type { AppEnv } from '../http.ts';
+import { AISLES } from '../import/types.ts';
+
+const manualItem = z.object({
+  label: z.string().trim().min(1).max(200),
+  quantity: z.number().positive().max(100_000).nullable().default(null),
+  unit: z.string().trim().toLowerCase().min(1).max(50).nullable().default(null),
+  aisle: z.enum(AISLES).default('other'),
+});
+
+export function groceryRoutes() {
+  const app = new Hono<AppEnv>();
+
+  app.get('/weeks/:monday/grocery', etag(), async (c) =>
+    c.json(await getGroceryList(pool, c.get('householdId'), readParam(c, 'monday', mondaySchema))),
+  );
+
+  app.post('/weeks/:monday/grocery/rebuild', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      await rebuildGroceryList(client, householdId, monday);
+    });
+    return c.json(await getGroceryList(pool, householdId, monday));
+  });
+
+  app.post('/weeks/:monday/grocery/items', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const body = await readBody(c, manualItem);
+    const item = await tx(async (client) => {
+      const list = await touchList(client, c.get('householdId'), monday);
+      const { rows } = await client.query<{ id: number }>(
+        `INSERT INTO grocery_list_items (list_id, label, quantity, unit, aisle, manual)
+         VALUES ($1, $2, $3, $4, $5, true) RETURNING id`,
+        [list.id, body.label, body.quantity, body.unit, body.aisle],
+      );
+      return getItem(client, rows[0]!.id);
+    });
+    return c.json(item, 201);
+  });
+
+  app.put('/weeks/:monday/grocery/shopped', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const { shopped } = await readBody(c, z.object({ shopped: z.boolean() }));
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      const list = await touchList(client, householdId, monday);
+      await client.query(
+        'UPDATE grocery_lists SET shopped_at = CASE WHEN $2 THEN COALESCE(shopped_at, now()) END WHERE id = $1',
+        [list.id, shopped],
+      );
+    });
+    return c.json(await getGroceryList(pool, householdId, monday));
+  });
+
+  app.delete('/grocery/items/:id', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    await tx(async (client) => {
+      if (!(await touchListOfItem(client, c.get('householdId'), id))) fail(404, 'not_found');
+      await client.query('DELETE FROM grocery_list_items WHERE id = $1', [id]);
+    });
+    return c.body(null, 204);
+  });
+
+  app.put('/grocery/items/:id/check', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const { checked } = await readBody(c, z.object({ checked: z.boolean() }));
+    const userId = c.get('user').id;
+    const item = await tx(async (client) => {
+      if (!(await touchListOfItem(client, c.get('householdId'), id))) fail(404, 'not_found');
+      const claimed = checked ? await checkItem(client, id, userId) : true;
+      if (!checked) await uncheckItem(client, id);
+      const current = (await getItem(client, id))!;
+      if (!claimed && current.checkedById !== userId) {
+        fail(409, 'already_checked', { checkedBy: current.checkedBy, checkedAt: current.checkedAt });
+      }
+      return current;
+    });
+    return c.json(item);
+  });
+
+  app.get('/pantry', async (c) => {
+    const { rows } = await pool.query(
+      `SELECT i.id AS "ingredientId", i.name, i.aisle
+       FROM pantry_staples p JOIN ingredients i ON i.id = p.ingredient_id
+       WHERE p.household_id = $1 ORDER BY i.name`,
+      [c.get('householdId')],
+    );
+    return c.json({ staples: rows });
+  });
+
+  app.put('/pantry/:ingredientId', async (c) => {
+    const ingredientId = readParam(c, 'ingredientId', idSchema);
+    const { rowCount } = await pool.query(
+      `INSERT INTO pantry_staples (household_id, ingredient_id)
+       SELECT $1, id FROM ingredients WHERE id = $2
+       ON CONFLICT (household_id, ingredient_id) DO UPDATE SET ingredient_id = EXCLUDED.ingredient_id`,
+      [c.get('householdId'), ingredientId],
+    );
+    if (rowCount === 0) fail(404, 'not_found');
+    return c.body(null, 204);
+  });
+
+  app.delete('/pantry/:ingredientId', async (c) => {
+    await pool.query('DELETE FROM pantry_staples WHERE household_id = $1 AND ingredient_id = $2', [
+      c.get('householdId'),
+      readParam(c, 'ingredientId', idSchema),
+    ]);
+    return c.body(null, 204);
+  });
+
+  app.post('/weeks/:monday/instacart', () => fail(501, 'not_configured'));
+
+  return app;
+}

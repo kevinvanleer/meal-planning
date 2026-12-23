@@ -1,0 +1,223 @@
+import { createHash } from 'node:crypto';
+import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { z } from 'zod';
+import { lockHousehold, pool, tx } from '../db.ts';
+import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
+import type { AppEnv } from '../http.ts';
+import { TAG_KINDS } from '../import/types.ts';
+import type { Importer, ParsedRecipe } from '../import/types.ts';
+import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
+import { getHousehold, listMembers } from './account.ts';
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
+const TRACKING_PARAMETER = /^(utm_.*|fbclid|gclid)$/;
+const UNIQUE_VIOLATION = '23505';
+
+const recipeName = z.string().trim().min(1).max(200);
+const tagSchema = z.object({
+  kind: z.enum(TAG_KINDS),
+  value: z.string().trim().toLowerCase().min(1).max(100),
+});
+const recipeCreate = z.object({
+  name: recipeName,
+  servings: z.number().int().min(1).max(100),
+  instructions: z.string().max(50_000).default(''),
+  ingredientLines: z.array(z.string().trim().min(1).max(500)).min(1).max(100),
+});
+const recipePatch = z.object({
+  name: recipeName.optional(),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+  active: z.boolean().optional(),
+  completeMeal: z.boolean().optional(),
+  verifyTag: tagSchema.optional(),
+  removeTag: tagSchema.optional(),
+  householdOk: z.boolean().optional(),
+});
+const importUrl = z.object({ url: z.url({ protocol: /^https?$/ }).max(2000) });
+const suggestionRequest = z.object({ count: z.number().int().min(1).max(10).default(5) });
+
+export function normalizeUrl(input: string): string {
+  const url = new URL(input);
+  url.hash = '';
+  for (const name of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMETER.test(name)) url.searchParams.delete(name);
+  }
+  return url.href;
+}
+
+function reserveImport(householdId: number, sourceKind: 'url' | 'file' | 'suggest'): Promise<number> {
+  return tx(async (client) => {
+    await lockHousehold(client, householdId);
+    const { rows } = await client.query<{ id: number }>(
+      `INSERT INTO import_log (household_id, source_kind, used_llm)
+       SELECT h.id, $2, true FROM households h
+       WHERE h.id = $1 AND h.import_cap_monthly > (
+         SELECT count(*) FROM import_log l
+         WHERE l.household_id = h.id AND l.created_at >= date_trunc('month', now()))
+       RETURNING id`,
+      [householdId, sourceKind],
+    );
+    if (!rows[0]) fail(429, 'import_cap_reached');
+    return rows[0].id;
+  });
+}
+
+async function importRecipe(
+  householdId: number,
+  source: { kind: 'url' | 'file'; cacheKey: string; load: () => Promise<ParsedRecipe> },
+) {
+  const logId = await reserveImport(householdId, source.kind);
+  const cached = await pool.query<{ payload: ParsedRecipe }>('SELECT payload FROM import_cache WHERE key = $1', [
+    source.cacheKey,
+  ]);
+  const hit = cached.rows[0]?.payload;
+  const parsed = hit ?? (await callImporter(source.load));
+  const recipeId = await tx(async (client) => {
+    await lockHousehold(client, householdId);
+    await client.query('UPDATE import_log SET used_llm = $2 WHERE id = $1', [logId, !hit && parsed.usedLlm]);
+    await client.query('INSERT INTO import_cache (key, payload) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [
+      source.cacheKey,
+      JSON.stringify(parsed),
+    ]);
+    return saveRecipe(client, householdId, parsed);
+  });
+  return getRecipe(pool, householdId, recipeId);
+}
+
+export function recipeRoutes(importer: Importer) {
+  const app = new Hono<AppEnv>();
+
+  app.get('/recipes', async (c) => c.json({ recipes: await listRecipes(pool, c.get('householdId')) }));
+
+  app.get('/recipes/:id', async (c) => {
+    const recipe = await getRecipe(pool, c.get('householdId'), readParam(c, 'id', idSchema));
+    if (!recipe) fail(404, 'not_found');
+    return c.json(recipe);
+  });
+
+  app.post('/recipes', async (c) => {
+    const body = await readBody(c, recipeCreate);
+    const householdId = c.get('householdId');
+    const enriched = await callImporter(() =>
+      importer.enrich({ ...body, sourceUrl: null, prepSteps: [], tips: [] }),
+    );
+    const recipeId = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      return saveRecipe(client, householdId, { ...enriched, name: body.name, servings: body.servings });
+    });
+    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+  });
+
+  app.patch('/recipes/:id', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const { rating, verifyTag, removeTag, householdOk, ...body } = await readBody(c, recipePatch);
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      const { rowCount } = await client
+        .query(
+          `UPDATE recipes SET name = COALESCE($3, name), active = COALESCE($4, active),
+             complete_meal = COALESCE($5, complete_meal),
+             rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END
+           WHERE id = $1 AND household_id = $2`,
+          [id, householdId, body.name, body.active, body.completeMeal, rating !== undefined, rating],
+        )
+        .catch((error: { code?: string }) => {
+          if (error.code === UNIQUE_VIOLATION) fail(409, 'name_taken');
+          throw error;
+        });
+      if (rowCount === 0) fail(404, 'not_found');
+      if (verifyTag) {
+        const verified = await client.query(
+          'UPDATE recipe_tags SET verified = true WHERE recipe_id = $1 AND kind = $2 AND value = $3',
+          [id, verifyTag.kind, verifyTag.value],
+        );
+        if (verified.rowCount === 0) fail(404, 'tag_not_found');
+      }
+      if (removeTag) {
+        await client.query('DELETE FROM recipe_tags WHERE recipe_id = $1 AND kind = $2 AND value = $3', [
+          id,
+          removeTag.kind,
+          removeTag.value,
+        ]);
+      }
+      if (householdOk === true) {
+        await client.query(
+          `INSERT INTO recipe_tags (recipe_id, kind, value, verified) VALUES ($1, 'diet', 'household_ok', true)
+           ON CONFLICT (recipe_id, kind, value) DO UPDATE SET verified = true`,
+          [id],
+        );
+      }
+      if (householdOk === false) {
+        await client.query(
+          `DELETE FROM recipe_tags WHERE recipe_id = $1 AND kind = 'diet' AND value = 'household_ok'`,
+          [id],
+        );
+      }
+    });
+    return c.json(await getRecipe(pool, householdId, id));
+  });
+
+  app.delete('/recipes/:id', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      if (!(await ownsRecipe(client, householdId, id))) fail(404, 'not_found');
+      await client.query(`DELETE FROM meals WHERE recipe_id = $1 AND household_id = $2 AND status <> 'made'`, [
+        id,
+        householdId,
+      ]);
+      await client.query('DELETE FROM recipes WHERE id = $1 AND household_id = $2', [id, householdId]);
+    });
+    return c.body(null, 204);
+  });
+
+  app.post('/imports/url', async (c) => {
+    const url = normalizeUrl((await readBody(c, importUrl)).url);
+    const recipe = await importRecipe(c.get('householdId'), {
+      kind: 'url',
+      cacheKey: url,
+      load: () => importer.importFromUrl(url),
+    });
+    return c.json(recipe, 201);
+  });
+
+  app.post(
+    '/imports/file',
+    bodyLimit({ maxSize: MAX_UPLOAD_BYTES, onError: () => fail(413, 'file_too_large') }),
+    async (c) => {
+      const mimeType = c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+      if (!UPLOAD_TYPES.includes(mimeType)) fail(415, 'unsupported_file_type', { allowed: UPLOAD_TYPES });
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      if (bytes.length === 0) fail(400, 'empty_file');
+      const recipe = await importRecipe(c.get('householdId'), {
+        kind: 'file',
+        cacheKey: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+        load: () => importer.importFromFile(bytes, mimeType),
+      });
+      return c.json(recipe, 201);
+    },
+  );
+
+  app.post('/suggestions', async (c) => {
+    const { count } = await readBody(c, suggestionRequest);
+    const householdId = c.get('householdId');
+    const [household, members, recipes] = await Promise.all([
+      getHousehold(pool, householdId),
+      listMembers(pool, householdId),
+      listRecipes(pool, householdId),
+    ]);
+    await reserveImport(householdId, 'suggest');
+    const profile = {
+      cuisines: household.cuisines,
+      restrictions: [...new Set(members.flatMap((member) => member.restrictions))],
+      tasteText: household.tasteText,
+      excludeNames: recipes.map((recipe) => recipe.name),
+    };
+    const candidates = await callImporter(() => importer.findRecipes(profile, count));
+    return c.json({ candidates });
+  });
+
+  return app;
+}

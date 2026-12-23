@@ -1,0 +1,390 @@
+import './testDatabase.ts';
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { createApp } from '../src/app.ts';
+import { pool } from '../src/db.ts';
+import type { GroceryList } from '../src/grocery.ts';
+import { migrate } from '../src/migrate.ts';
+import { calls, fakeImporter } from './fakeImporter.ts';
+
+const DAD = 'dad@example.com';
+const MOM = 'mom@example.com';
+const NEIGHBOR = 'neighbor@example.com';
+const MONDAY = '2027-01-04';
+const TUESDAY = '2027-01-05';
+const WEDNESDAY = '2027-01-06';
+const SUNDAY = '2027-01-10';
+const NEXT_MONDAY = '2027-01-11';
+
+const app = createApp({ importer: fakeImporter });
+
+function send(email: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  process.env.DEV_AUTH_EMAIL = email;
+  const raw = body instanceof Uint8Array;
+  return app.request(`/api${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : raw ? new Uint8Array(body) : JSON.stringify(body),
+  });
+}
+
+async function ok<T = any>(email: string, method: string, path: string, body?: unknown): Promise<T> {
+  const response = await send(email, method, path, body);
+  const text = await response.text();
+  assert.ok(response.ok, `${method} ${path} -> ${response.status} ${text}`);
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+async function status(email: string, method: string, path: string, body?: unknown): Promise<number> {
+  return (await send(email, method, path, body)).status;
+}
+
+async function addRecipe(email: string, name: string, ingredientLines: string[]): Promise<number> {
+  return (await ok(email, 'POST', '/recipes', { name, servings: 3, ingredientLines })).id;
+}
+
+async function plan(meals: Record<string, number>): Promise<void> {
+  for (const [date, recipeId] of Object.entries(meals)) await ok(DAD, 'PUT', `/meals/${date}`, { recipeId });
+}
+
+async function shop(monday = MONDAY): Promise<void> {
+  await ok(DAD, 'POST', `/weeks/${monday}/grocery/rebuild`);
+  await ok(DAD, 'PUT', `/weeks/${monday}/grocery/shopped`, { shopped: true });
+}
+
+async function plannedNames(monday = MONDAY): Promise<(string | null)[]> {
+  const { days } = await ok(DAD, 'GET', `/weeks/${monday}`);
+  return days.map((day: any) => day.meal?.recipe?.name ?? day.meal?.offReason ?? null);
+}
+
+async function groceryLabels(monday: string): Promise<string[]> {
+  const list = await ok<GroceryList>(DAD, 'POST', `/weeks/${monday}/grocery/rebuild`);
+  return list.items.map((item) => item.label);
+}
+
+before(async () => {
+  assert.ok((await migrate(pool)).includes('001_init.sql'));
+  assert.deepEqual(await migrate(pool), []);
+});
+
+beforeEach(async () => {
+  await pool.query('TRUNCATE households, users, invites, ingredients, import_cache RESTART IDENTITY CASCADE');
+  await pool.query('INSERT INTO invites (email) VALUES ($1), ($2)', [DAD, NEIGHBOR]);
+  await ok(DAD, 'POST', '/household', { name: 'Ours' });
+  await ok(DAD, 'POST', '/invites', { email: MOM });
+  await ok(NEIGHBOR, 'POST', '/household', { name: 'Theirs' });
+});
+
+after(() => pool.end());
+
+describe('access', () => {
+  it('admits invited emails into the inviting household and rejects strangers', async () => {
+    const me = await ok(MOM.toUpperCase(), 'GET', '/me');
+    assert.equal(me.user.email, MOM);
+    assert.equal(me.household.name, 'Ours');
+    const rejected = await send('stranger@example.com', 'GET', '/me');
+    assert.equal(rejected.status, 403);
+    assert.deepEqual(await rejected.json(), { error: 'not_invited' });
+  });
+
+  it('limits a user without a household to /me and creating one', async () => {
+    await pool.query("INSERT INTO invites (email) VALUES ('new@example.com')");
+    assert.equal((await ok('new@example.com', 'GET', '/me')).household, null);
+    assert.equal(await status('new@example.com', 'GET', '/recipes'), 403);
+    assert.equal(await status('new@example.com', 'POST', '/household', { name: 'New' }), 201);
+    assert.equal(await status('new@example.com', 'POST', '/household', { name: 'Again' }), 409);
+  });
+
+  it('requires a token when the bypass is off, and ignores the bypass in production', async () => {
+    delete process.env.DEV_AUTH_EMAIL;
+    assert.equal((await app.request('/api/me')).status, 401);
+    process.env.DEV_AUTH_EMAIL = DAD;
+    process.env.NODE_ENV = 'production';
+    try {
+      assert.equal((await app.request('/api/me')).status, 401);
+      assert.equal((await app.request('/api/health')).status, 200);
+    } finally {
+      delete process.env.NODE_ENV;
+    }
+  });
+
+  it('cannot invite someone who belongs to another household', async () => {
+    assert.equal(await status(NEIGHBOR, 'POST', '/invites', { email: DAD }), 409);
+  });
+});
+
+describe('household isolation', () => {
+  it('hides and protects recipes, meals, grocery items and members of another household', async () => {
+    const recipeId = await addRecipe(DAD, 'Secret Stew', ['1 lb beef']);
+    await plan({ [MONDAY]: recipeId });
+    const list = await ok<GroceryList>(DAD, 'POST', `/weeks/${MONDAY}/grocery/rebuild`);
+    const itemId = list.items[0]!.id;
+    const member = await ok(DAD, 'POST', '/members', { name: 'Kid' });
+
+    const attempts: [string, string, unknown?][] = [
+      ['GET', `/recipes/${recipeId}`],
+      ['PATCH', `/recipes/${recipeId}`, { rating: 1 }],
+      ['DELETE', `/recipes/${recipeId}`],
+      ['PUT', `/meals/${MONDAY}`, { recipeId }],
+      ['PUT', '/template/0', { kind: 'recipe', recipeId }],
+      ['DELETE', `/meals/${MONDAY}`],
+      ['POST', `/meals/${MONDAY}/repick`],
+      ['POST', '/meals/swap', { dateA: MONDAY, dateB: TUESDAY }],
+      ['PUT', `/grocery/items/${itemId}/check`, { checked: true }],
+      ['DELETE', `/grocery/items/${itemId}`],
+      ['PATCH', `/members/${member.id}`, { name: 'Hacked' }],
+      ['DELETE', `/members/${member.id}`],
+    ];
+    for (const [method, path, body] of attempts) {
+      assert.equal(await status(NEIGHBOR, method, path, body), 404, `${method} ${path}`);
+    }
+    assert.deepEqual((await ok(NEIGHBOR, 'GET', '/recipes')).recipes, []);
+    assert.ok((await ok(NEIGHBOR, 'GET', `/weeks/${MONDAY}`)).days.every((day: any) => day.meal === null));
+    assert.deepEqual((await ok(NEIGHBOR, 'GET', `/weeks/${MONDAY}/grocery`)).items, []);
+    assert.equal((await plannedNames())[0], 'Secret Stew');
+  });
+});
+
+describe('recipes and imports', () => {
+  it('suffixes colliding names and serves cached imports without the importer', async () => {
+    calls.url = 0;
+    const first = await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos?utm_source=x#top' });
+    const second = await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' });
+    assert.deepEqual([first.name, second.name], ['Imported Tacos', 'Imported Tacos 2']);
+    assert.equal(first.servings, 3);
+    assert.equal(first.ingredients[0].name, 'beef');
+    assert.equal(calls.url, 1);
+  });
+
+  it('enforces the monthly cap across imports and suggestions', async () => {
+    await pool.query("UPDATE households SET import_cap_monthly = 2 WHERE name = 'Ours'");
+    await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' });
+    assert.equal((await ok(DAD, 'POST', '/suggestions', { count: 2 })).candidates.length, 2);
+    assert.equal(await status(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' }), 429);
+    assert.equal(await status(NEIGHBOR, 'POST', '/imports/url', { url: 'https://example.com/tacos' }), 201);
+  });
+
+  it('accepts supported files only, up to 10 MB', async () => {
+    const upload = (bytes: Uint8Array, type: string) =>
+      send(DAD, 'POST', '/imports/file', bytes, { 'Content-Type': type });
+    assert.equal((await upload(new Uint8Array([1]), 'image/png')).status, 201);
+    assert.equal((await upload(new Uint8Array([1]), 'text/html')).status, 415);
+    assert.equal((await upload(new Uint8Array(10 * 1024 * 1024 + 1), 'image/png')).status, 413);
+  });
+
+  it('maps import errors to 422 for bad sources and 502 for model failures', async () => {
+    const attempt = async (path: string) => {
+      const response = await send(DAD, 'POST', '/imports/url', { url: `https://example.com/${path}` });
+      return [response.status, ((await response.json()) as { error: string }).error];
+    };
+    assert.deepEqual(await attempt('no-recipe'), [422, 'no_recipe']);
+    assert.deepEqual(await attempt('model-down'), [502, 'model_failed']);
+  });
+
+  it('hides unexpected importer failure details', async () => {
+    const response = await send(DAD, 'POST', '/imports/url', { url: 'https://example.com/broken' });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'importer_failed' });
+  });
+
+  it('patches rating, tags and the household override', async () => {
+    const id = await addRecipe(DAD, 'Tacos', ['1 lb beef']);
+    const cuisine = { kind: 'cuisine', value: 'mexican' };
+    const patched = await ok(DAD, 'PATCH', `/recipes/${id}`, { rating: 5, verifyTag: cuisine, householdOk: true });
+    assert.equal(patched.rating, 5);
+    assert.deepEqual(
+      patched.tags.map((tag: any) => [tag.value, tag.verified]),
+      [['mexican', true], ['household_ok', true]],
+    );
+    const cleared = await ok(DAD, 'PATCH', `/recipes/${id}`, { rating: null, removeTag: cuisine, householdOk: false });
+    assert.equal(cleared.rating, null);
+    assert.deepEqual(cleared.tags, []);
+    await addRecipe(DAD, 'Soup', ['1 lb beef']);
+    assert.equal(await status(DAD, 'PATCH', `/recipes/${id}`, { name: 'Soup' }), 409);
+  });
+
+  it('merges cuisines inferred from taste text and passes the profile to suggestions', async () => {
+    await ok(DAD, 'POST', '/members', { name: 'Mom', restrictions: ['gluten'] });
+    const household = await ok(DAD, 'PATCH', '/household', { cuisines: ['mexican'], tasteText: 'spicy' });
+    assert.deepEqual(household.cuisines, ['mexican', 'thai']);
+    await ok(DAD, 'POST', '/suggestions');
+    assert.deepEqual(calls.profiles.at(-1), {
+      cuisines: ['mexican', 'thai'],
+      restrictions: ['gluten'],
+      tasteText: 'spicy',
+      excludeNames: [],
+    });
+  });
+});
+
+describe('planning', () => {
+  it('rejects a week that does not start on Monday', async () => {
+    assert.equal(await status(DAD, 'GET', `/weeks/${TUESDAY}`), 400);
+  });
+
+  it('generates around existing meals, the template and restrictions', async () => {
+    await ok(DAD, 'POST', '/members', { name: 'Mom', restrictions: ['gluten'] });
+    await addRecipe(DAD, 'Pasta', ['1 lb flour']);
+    const ids: number[] = [];
+    for (let index = 0; index < 7; index += 1) ids.push(await addRecipe(DAD, `Dish ${index}`, ['1 lb beef']));
+    await plan({ [TUESDAY]: ids[0]! });
+    await ok(DAD, 'PUT', '/template/4', { kind: 'off', offReason: 'Date night' });
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/generate`);
+    const names = await plannedNames();
+    assert.equal(names[1], 'Dish 0');
+    assert.equal(names[4], 'Date night');
+    assert.equal(new Set(names).size, 7);
+    assert.ok(!names.includes('Pasta') && !names.includes(null));
+  });
+
+  it('repicks a different recipe and reports when there is none', async () => {
+    const stew = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    await plan({ [MONDAY]: stew });
+    assert.equal(await status(DAD, 'POST', `/meals/${MONDAY}/repick`), 409);
+    await addRecipe(DAD, 'Soup', ['1 lb beef']);
+    assert.equal((await ok(DAD, 'POST', `/meals/${MONDAY}/repick`)).meal.recipe.name, 'Soup');
+  });
+
+  it('swaps two meals, and moves a meal onto an empty night', async () => {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'A', ['1 lb beef']), [TUESDAY]: await addRecipe(DAD, 'B', ['1 lb beef']) });
+    await ok(DAD, 'POST', '/meals/swap', { dateA: MONDAY, dateB: TUESDAY });
+    assert.deepEqual((await plannedNames()).slice(0, 3), ['B', 'A', null]);
+    await ok(DAD, 'POST', '/meals/swap', { dateA: MONDAY, dateB: WEDNESDAY });
+    assert.deepEqual((await plannedNames()).slice(0, 3), [null, 'A', 'B']);
+  });
+});
+
+describe('grocery list', () => {
+  async function oneItemList(): Promise<number> {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef']) });
+    const list = await ok<GroceryList>(DAD, 'POST', `/weeks/${MONDAY}/grocery/rebuild`);
+    return list.items[0]!.id;
+  }
+
+  it('gives a contested item to the first person and is idempotent for them', async () => {
+    const path = `/grocery/items/${await oneItemList()}/check`;
+    await ok(MOM, 'PUT', path, { checked: true });
+    await ok(MOM, 'PUT', path, { checked: true });
+    const conflict = await send(DAD, 'PUT', path, { checked: true });
+    assert.equal(conflict.status, 409);
+    const body = (await conflict.json()) as { checkedBy: string; checkedAt: string };
+    assert.equal(body.checkedBy, MOM);
+    assert.ok(Date.parse(body.checkedAt));
+    await ok(DAD, 'PUT', path, { checked: false });
+    assert.equal((await ok(DAD, 'PUT', path, { checked: true })).checkedBy, DAD);
+  });
+
+  it('lets exactly one of two simultaneous check-offs win', async () => {
+    await ok(MOM, 'GET', '/me');
+    const path = `/grocery/items/${await oneItemList()}/check`;
+    const responses = await Promise.all([DAD, MOM].map((email) => send(email, 'PUT', path, { checked: true })));
+    assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
+  });
+
+  it('keeps manual items and checks on unchanged lines through a rebuild', async () => {
+    const itemId = await oneItemList();
+    await ok(DAD, 'PUT', `/grocery/items/${itemId}/check`, { checked: true });
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/grocery/items`, { label: 'Paper towels' });
+    await plan({ [TUESDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']) });
+    const checkedLabels = async () => {
+      const list = await ok<GroceryList>(DAD, 'POST', `/weeks/${MONDAY}/grocery/rebuild`);
+      return list.items.map((item) => [item.label, item.quantity, item.checked]);
+    };
+    assert.deepEqual(await checkedLabels(), [
+      ['beef', 1, true],
+      ['Paper towels', null, false],
+      ['spinach', 2, false],
+    ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { headcount: 6 });
+    assert.deepEqual((await checkedLabels()).find(([label]) => label === 'beef'), ['beef', 2, false]);
+  });
+
+  it('answers 304 until the list changes', async () => {
+    const itemId = await oneItemList();
+    const path = `/weeks/${MONDAY}/grocery`;
+    const etag = (await send(DAD, 'GET', path)).headers.get('ETag')!;
+    assert.match(etag, /^"/);
+    assert.equal((await send(DAD, 'GET', path, undefined, { 'If-None-Match': etag })).status, 304);
+    await ok(MOM, 'PUT', `/grocery/items/${itemId}/check`, { checked: true });
+    assert.equal((await send(DAD, 'GET', path, undefined, { 'If-None-Match': etag })).status, 200);
+  });
+
+  it('freezes a shopped list and reports the difference', async () => {
+    await oneItemList();
+    await shop();
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']) });
+    const list = await ok<GroceryList>(DAD, 'POST', `/weeks/${MONDAY}/grocery/rebuild`);
+    assert.deepEqual(list.items.map((item) => item.label), ['beef']);
+    assert.deepEqual(list.diff!.toAdd.map((item) => item.label), ['spinach']);
+    assert.deepEqual(list.diff!.toRemove.map((item) => item.label), ['beef']);
+  });
+
+  it('leaves pantry staples off', async () => {
+    const recipe = await ok(DAD, 'GET', `/recipes/${await addRecipe(DAD, 'Stew', ['1 lb beef', '1 tsp salt'])}`);
+    await plan({ [MONDAY]: recipe.id });
+    const salt = recipe.ingredients.find((ingredient: any) => ingredient.name === 'salt');
+    await ok(DAD, 'PUT', `/pantry/${salt.ingredientId}`);
+    assert.deepEqual((await ok(DAD, 'GET', '/pantry')).staples.map((staple: any) => staple.name), ['salt']);
+    assert.deepEqual(await groceryLabels(MONDAY), ['beef']);
+    await ok(DAD, 'DELETE', `/pantry/${salt.ingredientId}`);
+    assert.deepEqual((await groceryLabels(MONDAY)).sort(), ['beef', 'salt']);
+  });
+});
+
+describe('use what you bought', () => {
+  it('is only offered for a deferred meal in a shopped week', async () => {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']) });
+    assert.equal(await status(DAD, 'GET', `/meals/${MONDAY}/use-up`), 409);
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    assert.equal(await status(DAD, 'GET', `/meals/${MONDAY}/use-up`), 409);
+  });
+
+  it('moves the deferred meal to an open night', async () => {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']) });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    const { orphans, options } = await ok(DAD, 'GET', `/meals/${MONDAY}/use-up`);
+    assert.deepEqual(orphans.map((item: any) => item.name), ['spinach']);
+    assert.equal(options[0].type, 'move');
+    const week = await ok(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, { type: 'move', date: WEDNESDAY });
+    assert.equal(week.days[0].meal, null);
+    assert.equal(week.days[2].meal.recipe.name, 'Salad');
+    assert.equal(week.days[2].meal.status, 'planned');
+  });
+
+  it('replaces a later meal, rolls it a week, and does not rebuy its perishables', async () => {
+    await plan({
+      [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']),
+      [TUESDAY]: await addRecipe(DAD, 'Fish', ['1 lb salmon', '1 cup rice']),
+    });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    await ok(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, { type: 'replace', date: TUESDAY });
+    assert.deepEqual((await plannedNames()).slice(0, 2), [null, 'Salad']);
+    assert.equal((await plannedNames(NEXT_MONDAY))[1], 'Fish');
+    assert.deepEqual(await groceryLabels(NEXT_MONDAY), ['rice']);
+  });
+
+  it('cooks a different recipe that uses the orphans', async () => {
+    const soup = await addRecipe(DAD, 'Soup', ['1 cup spinach', '1 cup rice']);
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']) });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    const choice = { type: 'recipe', date: TUESDAY, recipeId: soup };
+    const week = await ok(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, choice);
+    assert.equal(week.days[0].meal.status, 'deferred');
+    assert.equal(week.days[1].meal.recipe.name, 'Soup');
+    assert.equal(await status(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, choice), 409);
+  });
+
+  it('carries the last meal of the week over to next week until it is cooked', async () => {
+    const salad = await addRecipe(DAD, 'Salad', ['2 cup spinach']);
+    await plan({ [SUNDAY]: salad });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}`, { status: 'deferred' });
+    await plan({ [NEXT_MONDAY]: await addRecipe(DAD, 'Soup', ['1 cup spinach', '1 cup rice']) });
+    assert.deepEqual(await groceryLabels(NEXT_MONDAY), ['rice']);
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}`, { status: 'planned' });
+    assert.deepEqual((await groceryLabels(NEXT_MONDAY)).sort(), ['rice', 'spinach']);
+  });
+});
