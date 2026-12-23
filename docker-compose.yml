@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: cumin
+      POSTGRES_PASSWORD: cumin
+      POSTGRES_DB: cumin
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - cumin-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cumin"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+volumes:
+  cumin-db:
