@@ -1,0 +1,33 @@
+import { enrich } from './enrich.ts';
+import { ImportError } from './errors.ts';
+import { extractRecipe } from './extract.ts';
+import { fetchPage } from './fetch.ts';
+import { findRecipes, tasteToCuisines } from './find.ts';
+import { extractJsonLd, htmlToText } from './html.ts';
+import type { Importer } from './types.ts';
+
+const FILE_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic', 'image/heif']);
+
+export { ImportError } from './errors.ts';
+export type { ImportErrorCode } from './errors.ts';
+
+export const importer: Importer = {
+  async importFromUrl(input) {
+    const { url, html } = await fetchPage(input);
+    const found = extractJsonLd(html);
+    if (found) return enrich({ ...found.raw, sourceUrl: url });
+    const raw = await extractRecipe({ text: htmlToText(html) }, url);
+    return { ...(await enrich(raw)), usedLlm: true };
+  },
+
+  async importFromFile(bytes, mimeType) {
+    if (!FILE_TYPES.has(mimeType)) throw new ImportError('unsupported_type', 'Upload a PDF or an image');
+    const data = Buffer.from(bytes).toString('base64');
+    const raw = await extractRecipe({ file: { data, mimeType } }, null);
+    return { ...(await enrich(raw)), usedLlm: true };
+  },
+
+  enrich,
+  findRecipes,
+  tasteToCuisines,
+};
