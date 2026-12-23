@@ -126,3 +126,72 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
   role     = "roles/run.invoker"
   member   = "allUsers"
 }
+
+resource "google_cloud_run_v2_job" "seed" {
+  name                = "cumin-seed"
+  location            = local.region
+  deletion_protection = false
+
+  template {
+    template {
+      service_account = google_service_account.run.email
+      max_retries     = 0
+      timeout         = "1800s"
+
+      volumes {
+        name = "cloudsql"
+
+        cloud_sql_instance {
+          instances = [google_sql_database_instance.cumin.connection_name]
+        }
+      }
+
+      containers {
+        image   = var.image
+        command = ["node"]
+        args    = ["src/tools/seed-prototype.ts"]
+
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "512Mi"
+          }
+        }
+
+        volume_mounts {
+          name       = "cloudsql"
+          mount_path = "/cloudsql"
+        }
+
+        dynamic "env" {
+          for_each = {
+            NODE_ENV             = "production"
+            GOOGLE_CLOUD_PROJECT = local.project
+            VERTEX_LOCATION      = "global"
+          }
+
+          content {
+            name  = env.key
+            value = env.value
+          }
+        }
+
+        env {
+          name = "DATABASE_URL"
+
+          value_source {
+            secret_key_ref {
+              secret  = google_secret_manager_secret.database_url.secret_id
+              version = "latest"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_project_iam_member.run,
+    google_secret_manager_secret_iam_member.run,
+  ]
+}

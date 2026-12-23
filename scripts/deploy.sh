@@ -6,15 +6,7 @@ cd "$(dirname "$0")/.."
 project=cumin-meals-6699
 region=us-central1
 state_bucket="gs://${project}-tfstate"
-firebase_tools=firebase-tools@16.0.1
 tf=scripts/tf.sh
-
-gcloud services enable --project "$project" \
-  serviceusage.googleapis.com cloudresourcemanager.googleapis.com iam.googleapis.com \
-  iamcredentials.googleapis.com run.googleapis.com sqladmin.googleapis.com \
-  secretmanager.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com \
-  aiplatform.googleapis.com firebase.googleapis.com identitytoolkit.googleapis.com \
-  storage.googleapis.com
 
 if ! gcloud storage buckets describe "$state_bucket" --project "$project" >/dev/null 2>&1; then
   gcloud storage buckets create "$state_bucket" --project "$project" --location "$region" \
@@ -23,6 +15,8 @@ fi
 gcloud storage buckets update "$state_bucket" --project "$project" --versioning
 
 "$tf" init -input=false
+
+"$tf" apply -input=false -auto-approve -var image=unset -target=google_project_service.apis
 
 tag="$(git rev-parse --short HEAD)"
 if [[ -n "$(git status --porcelain -- Dockerfile .dockerignore server web db)" ]]; then
@@ -53,23 +47,18 @@ fi
 
 "$tf" apply -input=false -auto-approve -var "image=${image}"
 
-support_email="${SUPPORT_EMAIL:-$(gcloud config get-value account)}"
-auth_dir="$(mktemp -d)"
-trap 'rm -rf "$auth_dir"' EXIT
-cat >"$auth_dir/firebase.json" <<JSON
-{
-  "auth": {
-    "providers": {
-      "googleSignIn": {
-        "oAuthBrandDisplayName": "Cumin",
-        "supportEmail": "${support_email}",
-        "authorizedRedirectUris": ["https://${project}.firebaseapp.com/__/auth/handler"]
-      }
-    }
-  }
-}
-JSON
-(cd "$auth_dir" && npx --yes "$firebase_tools" deploy --only auth --project "$project" --non-interactive)
+token="$(gcloud auth print-access-token)"
+google_idp="$(curl -fsS "https://identitytoolkit.googleapis.com/admin/v2/projects/${project}/defaultSupportedIdpConfigs" \
+  -H "Authorization: Bearer ${token}" -H "x-goog-user-project: ${project}")"
+if ! grep -q '"enabled": true' <<<"$google_idp"; then
+  support_email="${SUPPORT_EMAIL:-$(gcloud config get-value account)}"
+  app_id="$("$tf" output -raw firebase_app_id)"
+  curl -fsS -X POST "https://firebase.googleapis.com/v1alpha/firebase:provisionFirebaseApp" \
+    -H "Authorization: Bearer ${token}" -H "x-goog-user-project: ${project}" \
+    -H 'Content-Type: application/json' \
+    -d "{\"appNamespace\":\"${app_id}\",\"parent\":\"projects/${project}\",\"webInput\":{},\"firebaseAuthInput\":{\"googleSigninProviderMode\":\"PROVIDER_ENABLED\",\"googleSigninProviderConfig\":{\"publicDisplayName\":\"Cumin\",\"customerSupportEmail\":\"${support_email}\",\"oauthRedirectUris\":[\"https://${project}.firebaseapp.com/__/auth/handler\"]}}}" \
+    >/dev/null
+fi
 
 "$tf" output -raw service_url
 printf '\n'
