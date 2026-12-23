@@ -1,1 +1,10 @@
 .DS_Store
+node_modules/
+dist/
+.env
+.env.*
+www/.instacart-api-key
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
