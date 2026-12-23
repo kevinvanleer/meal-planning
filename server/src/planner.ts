@@ -72,6 +72,10 @@ export function isSafeFor(recipe: PlanningRecipe, members: Eater[]): boolean {
   );
 }
 
+export function breaksCrockpotLimit(recipe: PlanningRecipe, weekRecipes: PlanningRecipe[]): boolean {
+  return isCrockpot(recipe) && weekRecipes.filter(isCrockpot).length >= CROCKPOT_LIMIT;
+}
+
 function matchesSlot(recipe: PlanningRecipe, slot: SlotRequest['slot']): boolean {
   if (slot.kind === 'recipe') return recipe.id === slot.recipeId;
   if (slot.kind === 'tag') return hasTag(recipe, slot.tagKind, slot.tagValue);
@@ -124,7 +128,6 @@ function pickWeighted(
 export function pickRecipe(context: PlannerContext, request: SlotRequest): PlanningRecipe | null {
   const { date, slot, weekRecipeIds, excludeRecipeId } = request;
   const weekRecipes = context.recipes.filter((recipe) => weekRecipeIds.includes(recipe.id));
-  const crockpotFull = weekRecipes.filter(isCrockpot).length >= CROCKPOT_LIMIT;
   const eligible = context.recipes.filter(
     (recipe) =>
       recipe.active &&
@@ -133,7 +136,7 @@ export function pickRecipe(context: PlannerContext, request: SlotRequest): Plann
       matchesSlot(recipe, slot) &&
       isSafeFor(recipe, context.members),
   );
-  const withinCrockpotLimit = eligible.filter((recipe) => !crockpotFull || !isCrockpot(recipe));
+  const withinCrockpotLimit = eligible.filter((recipe) => !breaksCrockpotLimit(recipe, weekRecipes));
   const notLastWeek = withinCrockpotLimit.filter(
     (recipe) => !context.previousWeekRecipeIds.includes(recipe.id),
   );

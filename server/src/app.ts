@@ -2,8 +2,10 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { authenticate, requireHousehold } from './auth.ts';
+import { fail } from './http.ts';
 import type { AppEnv } from './http.ts';
 import type { Importer } from './import/types.ts';
 import { accountRoutes, householdRoutes } from './routes/account.ts';
@@ -12,11 +14,15 @@ import { planRoutes } from './routes/plan.ts';
 import { recipeRoutes } from './routes/recipes.ts';
 
 const WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
+const MAX_JSON_BYTES = 256 * 1024;
+const FILE_IMPORT_PATH = '/api/imports/file';
+const limitJsonBody = bodyLimit({ maxSize: MAX_JSON_BYTES, onError: () => fail(413, 'body_too_large') });
 
 export function createApp({ importer }: { importer: Importer }) {
   const api = new Hono<AppEnv>();
   api.get('/health', (c) => c.json({ status: 'ok' }));
   api.use(authenticate);
+  api.use((c, next) => (c.req.path === FILE_IMPORT_PATH ? next() : limitJsonBody(c, next)));
   api.route('/', accountRoutes());
   api.use(requireHousehold);
   api.route('/', householdRoutes(importer));

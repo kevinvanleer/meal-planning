@@ -7,7 +7,7 @@ import { isShopped, onHandIngredientIds } from '../grocery.ts';
 import { dateSchema, fail, mondaySchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { TAG_KINDS } from '../import/types.ts';
-import { isSafeFor, pickRecipe, planWeek } from '../planner.ts';
+import { breaksCrockpotLimit, isSafeFor, pickRecipe, planWeek } from '../planner.ts';
 import type { PlannerContext, TemplateSlot } from '../planner.ts';
 import { listPlanningRecipes, listRecipes, ownsRecipe } from '../recipes.ts';
 import type { RecipeSummary } from '../recipes.ts';
@@ -158,6 +158,11 @@ async function loadUseUp(db: Db, householdId: number, date: string) {
   const nextWeek = await listMeals(db, householdId, addDays(monday, 7), addDays(monday, 13));
   const recipes = await listPlanningRecipes(db, householdId);
   const members = await listMembers(db, householdId);
+  const previousWeek = await listMeals(db, householdId, addDays(monday, -7), addDays(monday, -1));
+  const eatenLastWeek = new Set(previousWeek.map((meal) => meal.recipeId));
+  const cookedThisWeek = recipes.filter((recipe) =>
+    weekMeals.some((meal) => meal.recipeId === recipe.id && meal.status !== 'deferred'),
+  );
   const staples = await db.query<{ id: number }>(
     'SELECT ingredient_id AS id FROM pantry_staples WHERE household_id = $1',
     [householdId],
@@ -168,7 +173,13 @@ async function loadUseUp(db: Db, householdId: number, date: string) {
     nextWeekOccupiedDates: nextWeek.map((meal) => meal.date),
     recipes,
     suggestibleRecipeIds: recipes
-      .filter((recipe) => recipe.active && isSafeFor(recipe, members))
+      .filter(
+        (recipe) =>
+          recipe.active &&
+          isSafeFor(recipe, members) &&
+          !eatenLastWeek.has(recipe.id) &&
+          !breaksCrockpotLimit(recipe, cookedThisWeek),
+      )
       .map((recipe) => recipe.id),
     stapleIngredientIds: staples.rows.map((row) => row.id),
   });

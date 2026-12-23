@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
 import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
+import { reserveImport } from '../importCap.ts';
 import { TAG_KINDS } from '../import/types.ts';
 import type { Importer, ParsedRecipe } from '../import/types.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
@@ -47,23 +48,6 @@ export function normalizeUrl(input: string): string {
   return url.href;
 }
 
-function reserveImport(householdId: number, sourceKind: 'url' | 'file' | 'suggest'): Promise<number> {
-  return tx(async (client) => {
-    await lockHousehold(client, householdId);
-    const { rows } = await client.query<{ id: number }>(
-      `INSERT INTO import_log (household_id, source_kind, used_llm)
-       SELECT h.id, $2, true FROM households h
-       WHERE h.id = $1 AND h.import_cap_monthly > (
-         SELECT count(*) FROM import_log l
-         WHERE l.household_id = h.id AND l.created_at >= date_trunc('month', now()))
-       RETURNING id`,
-      [householdId, sourceKind],
-    );
-    if (!rows[0]) fail(429, 'import_cap_reached');
-    return rows[0].id;
-  });
-}
-
 async function importRecipe(
   householdId: number,
   source: { kind: 'url' | 'file'; cacheKey: string; load: () => Promise<ParsedRecipe> },
@@ -100,6 +84,7 @@ export function recipeRoutes(importer: Importer) {
   app.post('/recipes', async (c) => {
     const body = await readBody(c, recipeCreate);
     const householdId = c.get('householdId');
+    await reserveImport(householdId, 'manual');
     const enriched = await callImporter(() =>
       importer.enrich({ ...body, sourceUrl: null, prepSteps: [], tips: [] }),
     );

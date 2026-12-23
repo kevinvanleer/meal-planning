@@ -46,3 +46,23 @@ test('page with no recipe', () => {
   assert.match(text, /2 cups broth/);
   assert.doesNotMatch(text, /secret|color|Article/);
 });
+
+const hostile: [string, string][] = ['<', '<!--', '<script ', '<script type="application/ld+json">', '<style>', '<svg/>', '<p '].map(
+  (unit) => [unit, unit.repeat(Math.ceil((1024 * 1024) / unit.length))],
+);
+
+for (const [unit, input] of hostile) {
+  test(`1 MB of repeated ${unit} is processed quickly`, () => {
+    for (const run of [extractJsonLd, htmlToText]) {
+      const started = performance.now();
+      run(input);
+      assert.ok(performance.now() - started < 500, run.name);
+    }
+  });
+}
+
+test('unterminated and self-closing blocks', () => {
+  assert.equal(htmlToText('a<!-- b'), 'a');
+  assert.equal(htmlToText('a<script>b'), 'a');
+  assert.equal(htmlToText('a<svg/>b<SCRIPT>c</SCRIPT >d'), 'a b d');
+});

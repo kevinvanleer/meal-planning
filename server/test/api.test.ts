@@ -116,7 +116,48 @@ describe('access', () => {
   });
 });
 
+describe('invites', () => {
+  it('leaves open invites to their owner', async () => {
+    await pool.query("INSERT INTO invites (email) VALUES ('open@example.com')");
+    assert.equal(await status(NEIGHBOR, 'POST', '/invites', { email: 'open@example.com' }), 409);
+    assert.equal((await ok('open@example.com', 'GET', '/me')).household, null);
+    assert.equal(await status(DAD, 'POST', '/invites', { email: MOM }), 201);
+    assert.equal(await status(NEIGHBOR, 'POST', '/invites', { email: MOM }), 409);
+  });
+
+  it('revokes household access for good, except your own', async () => {
+    assert.equal((await ok(MOM, 'GET', '/me')).household.name, 'Ours');
+    assert.equal(await status(MOM, 'DELETE', `/invites/${MOM}`), 409);
+    assert.equal(await status(NEIGHBOR, 'DELETE', `/invites/${MOM}`), 404);
+    assert.equal((await ok(MOM, 'GET', '/me')).household.name, 'Ours');
+    assert.equal(await status(DAD, 'DELETE', `/invites/${MOM}`), 204);
+    assert.equal((await ok(MOM, 'GET', '/me')).household, null);
+    assert.equal(await status(MOM, 'GET', '/recipes'), 403);
+  });
+});
+
 describe('household isolation', () => {
+  it('keeps allergens found by one household out of another', async () => {
+    const claimGluten: Importer = {
+      ...fakeImporter,
+      async enrich(raw) {
+        const parsed = await fakeImporter.enrich(raw);
+        return { ...parsed, ingredients: parsed.ingredients.map((item) => ({ ...item, allergens: ['gluten'] })) };
+      },
+    };
+    const ours = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    process.env.DEV_AUTH_EMAIL = NEIGHBOR;
+    const crafted = await createApp({ importer: claimGluten }).request('/api/recipes', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Crafted', servings: 3, ingredientLines: ['1 lb beef'] }),
+    });
+    const theirs = (await crafted.json()) as { ingredients: { ingredientId: number; allergens: string[] }[] };
+    const [beef] = (await ok(DAD, 'GET', `/recipes/${ours}`)).ingredients;
+    assert.deepEqual(theirs.ingredients[0]!.allergens, ['gluten']);
+    assert.equal(beef.ingredientId, theirs.ingredients[0]!.ingredientId);
+    assert.deepEqual(beef.allergens, []);
+  });
+
   it('hides and protects recipes, meals, grocery items and members of another household', async () => {
     const recipeId = await addRecipe(DAD, 'Secret Stew', ['1 lb beef']);
     await plan({ [MONDAY]: recipeId });
@@ -167,10 +208,26 @@ describe('recipes and imports', () => {
     assert.equal(await status(NEIGHBOR, 'POST', '/imports/url', { url: 'https://example.com/tacos' }), 201);
   });
 
+  it('counts manual recipes and taste inference toward the cap', async () => {
+    await pool.query("UPDATE households SET import_cap_monthly = 2 WHERE name = 'Ours'");
+    await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    await ok(DAD, 'PATCH', '/household', { tasteText: 'spicy' });
+    await ok(DAD, 'PATCH', '/household', { tasteText: 'spicy', name: 'Still Ours' });
+    assert.equal(await status(DAD, 'PATCH', '/household', { tasteText: 'mild' }), 429);
+    const recipe = { name: 'Soup', servings: 3, ingredientLines: ['1 lb beef'] };
+    assert.equal(await status(DAD, 'POST', '/recipes', recipe), 429);
+    const { rows } = await pool.query('SELECT source_kind FROM import_log ORDER BY id');
+    assert.deepEqual(rows.map((row) => row.source_kind), ['manual', 'taste']);
+  });
+
+  it('rejects JSON bodies over 256 KB', async () => {
+    assert.equal(await status(DAD, 'PATCH', '/household', { name: 'x'.repeat(256 * 1024) }), 413);
+  });
+
   it('accepts supported files only, up to 10 MB', async () => {
     const upload = (bytes: Uint8Array, type: string) =>
       send(DAD, 'POST', '/imports/file', bytes, { 'Content-Type': type });
-    assert.equal((await upload(new Uint8Array([1]), 'image/png')).status, 201);
+    assert.equal((await upload(new Uint8Array(1024 * 1024), 'image/png')).status, 201);
     assert.equal((await upload(new Uint8Array([1]), 'text/html')).status, 415);
     assert.equal((await upload(new Uint8Array(10 * 1024 * 1024 + 1), 'image/png')).status, 413);
   });
@@ -400,6 +457,27 @@ describe('use what you bought', () => {
     assert.equal(week.days[0].meal.status, 'deferred');
     assert.equal(week.days[1].meal.recipe.name, 'Soup');
     assert.equal(await status(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, choice), 409);
+  });
+
+  it('does not suggest last week\'s recipes or a third crockpot meal', async () => {
+    const add = (name: string) => addRecipe(DAD, name, ['1 cup spinach']);
+    const [salad, repeat, crockpot, fresh] = [await add('Salad'), await add('Repeat'), await add('Slow'), await add('Fresh')];
+    const slowA = await addRecipe(DAD, 'Slow A', ['1 lb beef']);
+    const slowB = await addRecipe(DAD, 'Slow B', ['1 lb beef']);
+    await pool.query(
+      "INSERT INTO recipe_tags (recipe_id, kind, value) SELECT unnest($1::bigint[]), 'method', 'crockpot'",
+      [[crockpot, slowA, slowB]],
+    );
+    await plan({ '2026-12-30': repeat, [MONDAY]: salad, [TUESDAY]: slowA });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    const suggested = async () =>
+      (await ok(DAD, 'GET', `/meals/${MONDAY}/use-up`)).options
+        .flatMap((option: any) => (option.type === 'recipe' ? [option.recipeId] : []))
+        .sort((a: number, b: number) => a - b);
+    assert.deepEqual(await suggested(), [crockpot, fresh]);
+    await plan({ [WEDNESDAY]: slowB });
+    assert.deepEqual(await suggested(), [fresh]);
   });
 
   it('carries the last meal of the week over to next week until it is cooked', async () => {

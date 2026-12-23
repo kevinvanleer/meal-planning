@@ -16,7 +16,7 @@ gcloud run jobs deploy cumin-seed \
   --service-account "cumin-run@${project}.iam.gserviceaccount.com" \
   --set-cloudsql-instances "${project}:${region}:cumin" \
   --set-secrets "DATABASE_URL=database-url:latest" \
-  --set-env-vars "^@^NODE_ENV=production@GOOGLE_CLOUD_PROJECT=${project}@VERTEX_LOCATION=global@SEED_HOUSEHOLD_NAME=${household}@SEED_OWNER_EMAILS=${owners}" \
+  --set-env-vars "^##^NODE_ENV=production##GOOGLE_CLOUD_PROJECT=${project}##VERTEX_LOCATION=global##SEED_HOUSEHOLD_NAME=${household}##SEED_OWNER_EMAILS=${owners}" \
   --command node \
   --args src/tools/seed-prototype.ts \
   --max-retries 0 \

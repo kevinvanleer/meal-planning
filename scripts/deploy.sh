@@ -9,6 +9,13 @@ state_bucket="gs://${project}-tfstate"
 firebase_tools=firebase-tools@16.0.1
 tf=scripts/tf.sh
 
+gcloud services enable --project "$project" \
+  serviceusage.googleapis.com cloudresourcemanager.googleapis.com iam.googleapis.com \
+  iamcredentials.googleapis.com run.googleapis.com sqladmin.googleapis.com \
+  secretmanager.googleapis.com artifactregistry.googleapis.com cloudbuild.googleapis.com \
+  aiplatform.googleapis.com firebase.googleapis.com identitytoolkit.googleapis.com \
+  storage.googleapis.com
+
 if ! gcloud storage buckets describe "$state_bucket" --project "$project" >/dev/null 2>&1; then
   gcloud storage buckets create "$state_bucket" --project "$project" --location "$region" \
     --uniform-bucket-level-access --public-access-prevention

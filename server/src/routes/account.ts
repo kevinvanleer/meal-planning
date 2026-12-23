@@ -4,6 +4,7 @@ import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
 import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv, User } from '../http.ts';
+import { reserveImport } from '../importCap.ts';
 import { ALLERGENS } from '../import/types.ts';
 import type { Importer } from '../import/types.ts';
 
@@ -100,10 +101,11 @@ export function householdRoutes(importer: Importer) {
     const householdId = c.get('householdId');
     const current = await getHousehold(pool, householdId);
     const { tasteText } = body;
-    const inferred =
-      tasteText && tasteText !== current.tasteText
-        ? await callImporter(() => importer.tasteToCuisines(tasteText))
-        : [];
+    let inferred: string[] = [];
+    if (tasteText && tasteText !== current.tasteText) {
+      await reserveImport(householdId, 'taste');
+      inferred = await callImporter(() => importer.tasteToCuisines(tasteText));
+    }
     const household = await tx(async (client) => {
       await lockHousehold(client, householdId);
       const latest = await getHousehold(client, householdId);
@@ -138,7 +140,7 @@ export function householdRoutes(importer: Importer) {
        SELECT $1, $2 WHERE NOT EXISTS (
          SELECT 1 FROM users WHERE email = $1 AND household_id IS NOT NULL AND household_id <> $2)
        ON CONFLICT (email) DO UPDATE SET household_id = EXCLUDED.household_id
-         WHERE i.household_id IS NULL OR i.household_id = EXCLUDED.household_id
+         WHERE i.household_id = EXCLUDED.household_id
        RETURNING email, created_at AS "createdAt",
          EXISTS (SELECT 1 FROM users u WHERE u.email = i.email AND u.household_id = i.household_id) AS accepted`,
       [email, c.get('householdId')],
@@ -148,11 +150,20 @@ export function householdRoutes(importer: Importer) {
   });
 
   app.delete('/invites/:email', async (c) => {
-    const { rowCount } = await pool.query('DELETE FROM invites WHERE email = $1 AND household_id = $2', [
-      readParam(c, 'email', emailSchema),
-      c.get('householdId'),
-    ]);
-    if (rowCount === 0) fail(404, 'not_found');
+    const email = readParam(c, 'email', emailSchema);
+    const householdId = c.get('householdId');
+    if (email === c.get('user').email) fail(409, 'cannot_remove_self');
+    await tx(async (client) => {
+      const { rowCount } = await client.query('DELETE FROM invites WHERE email = $1 AND household_id = $2', [
+        email,
+        householdId,
+      ]);
+      if (rowCount === 0) fail(404, 'not_found');
+      await client.query('UPDATE users SET household_id = NULL WHERE email = $1 AND household_id = $2', [
+        email,
+        householdId,
+      ]);
+    });
     return c.body(null, 204);
   });
 

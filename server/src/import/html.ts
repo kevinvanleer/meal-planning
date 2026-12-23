@@ -35,12 +35,51 @@ export function decodeEntities(text: string): string {
   });
 }
 
+type Block = { name: string; attributes: string; body: string | null; start: number; end: number };
+
+function* opaqueBlocks(html: string): Generator<Block> {
+  const opening = /<!--|<(script|style|noscript|svg|template)(?![\w-])/gi;
+  for (let match = opening.exec(html); match; match = opening.exec(html)) {
+    const name = match[1]?.toLowerCase() ?? '';
+    const block: Block = { name, attributes: '', body: null, start: match.index, end: html.length };
+    if (!name) {
+      const close = html.indexOf('-->', opening.lastIndex);
+      if (close !== -1) block.end = close + 3;
+    } else {
+      const tagEnd = html.indexOf('>', opening.lastIndex);
+      if (tagEnd !== -1) {
+        block.attributes = html.slice(opening.lastIndex, tagEnd);
+        if (name !== 'script' && block.attributes.endsWith('/')) {
+          block.end = tagEnd + 1;
+        } else {
+          const closing = new RegExp(`</${name}(?![\\w-])`, 'gi');
+          closing.lastIndex = tagEnd + 1;
+          const close = closing.exec(html);
+          const closeEnd = close ? html.indexOf('>', closing.lastIndex) : -1;
+          if (close && closeEnd !== -1) {
+            block.body = html.slice(tagEnd + 1, close.index);
+            block.end = closeEnd + 1;
+          }
+        }
+      }
+    }
+    yield block;
+    opening.lastIndex = block.end;
+  }
+}
+
 export function htmlToText(html: string): string {
-  const stripped = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<\/?(p|div|li|ul|ol|br|h[1-6]|tr|section|article)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]*>/g, ' ');
+  const visible: string[] = [];
+  let position = 0;
+  for (const { start, end } of opaqueBlocks(html)) {
+    visible.push(html.slice(position, start));
+    position = end;
+  }
+  visible.push(html.slice(position));
+  const stripped = visible
+    .join(' ')
+    .replace(/<\/?(p|div|li|ul|ol|br|h[1-6]|tr|section|article)\b[^<>]*>/gi, '\n')
+    .replace(/<[^<>]*>/g, ' ');
   return decodeEntities(stripped)
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ ?\n[\s]*/g, '\n')
@@ -53,7 +92,7 @@ type Node = Record<string, unknown>;
 function clean(value: unknown): string {
   if (typeof value !== 'string') return '';
   return decodeEntities(value)
-    .replace(/<\/?[a-z][^>]*>/gi, ' ')
+    .replace(/<\/?[a-z][^<>]*>/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -99,11 +138,9 @@ function parseJson(text: string): unknown {
 }
 
 export function extractJsonLd(html: string): { raw: Omit<RawRecipe, 'sourceUrl'>; description: string } | null {
-  const scripts = html.matchAll(
-    /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script\s*>/gi,
-  );
-  for (const [, body] of scripts) {
-    const node = findRecipeNode(parseJson(body!));
+  for (const { name: tag, attributes, body } of opaqueBlocks(html)) {
+    if (tag !== 'script' || body === null || !/\btype\s*=\s*["']?application\/ld\+json/i.test(attributes)) continue;
+    const node = findRecipeNode(parseJson(body));
     if (!node) continue;
     const name = clean(node.name);
     const ingredientLines = [node.recipeIngredient ?? node.ingredients].flat().map(clean).filter(Boolean);

@@ -47,7 +47,7 @@ const INGREDIENTS_COLUMN = `
       'ingredientId', ri.ingredient_id, 'name', COALESCE(i.name, ri.original), 'original', ri.original,
       'quantity', ri.quantity, 'unit', ri.unit, 'optional', ri.optional,
       'aisle', COALESCE(i.aisle, 'other'), 'perishable', COALESCE(i.perishable, false),
-      'allergens', COALESCE(i.allergens, '{}'))
+      'allergens', ri.allergens)
       ORDER BY ri.position, ri.id)
     FROM recipe_ingredients ri LEFT JOIN ingredients i ON i.id = ri.ingredient_id
     WHERE ri.recipe_id = r.id), '[]') AS ingredients`;
@@ -88,23 +88,20 @@ export async function ownsRecipe(db: Db, householdId: number, id: number): Promi
 
 const canonicalName = (ingredient: ParsedIngredient) => ingredient.name.trim().toLowerCase();
 
-async function upsertIngredients(db: Db, ingredients: ParsedIngredient[]): Promise<Map<string, number>> {
-  const ids = new Map<string, number>();
-  const inLockOrder = ingredients
-    .filter((ingredient) => canonicalName(ingredient) !== '')
-    .sort((a, b) => (canonicalName(a) < canonicalName(b) ? -1 : 1));
-  for (const ingredient of inLockOrder) {
-    const name = canonicalName(ingredient);
-    const { rows } = await db.query<{ id: number }>(
-      `INSERT INTO ingredients (name, aisle, perishable, allergens) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (name) DO UPDATE SET allergens = ARRAY(
-         SELECT DISTINCT unnest(ingredients.allergens || EXCLUDED.allergens) ORDER BY 1)
-       RETURNING id`,
-      [name, ingredient.aisle, ingredient.perishable, ingredient.allergens],
-    );
-    ids.set(name, rows[0]!.id);
-  }
-  return ids;
+async function catalogIngredients(db: Db, ingredients: ParsedIngredient[]): Promise<Map<string, number>> {
+  const named = ingredients.filter((ingredient) => canonicalName(ingredient) !== '');
+  const names = named.map(canonicalName);
+  await db.query(
+    `INSERT INTO ingredients (name, aisle, perishable)
+     SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[]) AS found(name, aisle, perishable)
+     ORDER BY name ON CONFLICT (name) DO NOTHING`,
+    [names, named.map(({ aisle }) => aisle), named.map(({ perishable }) => perishable)],
+  );
+  const { rows } = await db.query<{ id: number; name: string }>(
+    'SELECT id, name FROM ingredients WHERE name = ANY($1::text[])',
+    [names],
+  );
+  return new Map(rows.map((row) => [row.name, row.id]));
 }
 
 async function availableName(db: Db, householdId: number, name: string): Promise<string> {
@@ -135,11 +132,11 @@ export async function saveRecipe(db: Db, householdId: number, parsed: ParsedReci
     ],
   );
   const recipeId = rows[0]!.id;
-  const ingredientIds = await upsertIngredients(db, parsed.ingredients);
+  const ingredientIds = await catalogIngredients(db, parsed.ingredients);
   for (const [position, ingredient] of parsed.ingredients.entries()) {
     await db.query(
-      `INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit, original, optional, position)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      `INSERT INTO recipe_ingredients (recipe_id, ingredient_id, quantity, unit, original, optional, position, allergens)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         recipeId,
         ingredientIds.get(canonicalName(ingredient)) ?? null,
@@ -148,6 +145,7 @@ export async function saveRecipe(db: Db, householdId: number, parsed: ParsedReci
         ingredient.original,
         ingredient.optional,
         position,
+        ingredient.allergens,
       ],
     );
   }

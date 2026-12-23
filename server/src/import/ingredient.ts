@@ -11,7 +11,8 @@ const UNITS: Record<string, string[]> = {
   tsp: ['tsp', 'tsps', 'teaspoon', 'teaspoons'],
   tbsp: ['tbsp', 'tbsps', 'tbs', 'tbl', 'tablespoon', 'tablespoons'],
   cup: ['cup', 'cups', 'c'],
-  oz: ['oz', 'ounce', 'ounces', 'fl oz', 'fluid ounce', 'fluid ounces'],
+  oz: ['oz', 'ounce', 'ounces'],
+  floz: ['fl oz', 'floz', 'fluid ounce', 'fluid ounces'],
   lb: ['lb', 'lbs', 'pound', 'pounds'],
   g: ['g', 'gram', 'grams'],
   kg: ['kg', 'kgs', 'kilogram', 'kilograms'],
@@ -58,6 +59,7 @@ export function parseIngredient(line: string): { quantity: number | null; unit: 
   let text = line
     .replace(/[½¼¾⅓⅔⅛]/g, (fraction) => ` ${VULGAR[fraction]}`)
     .replace(/⁄/g, '/')
+    .replace(/\bfl\.\s*oz\b/gi, 'fl oz')
     .replace(/^[\s•*▢□–-]+/, '')
     .replace(/^(?:about|approximately|approx\.?)\s+/i, '');
 
@@ -77,9 +79,12 @@ export function parseIngredient(line: string): { quantity: number | null; unit: 
   text = text
     .trimStart()
     .replace(/^\([^)]*\)\s*/, '')
-    .replace(/^\d+(?:\.\d+)?[\s-]*(?:oz|ounces?)\.?\s+(?=(?:can|jar|package|packet|pkg)s?\b)/i, '')
+    .replace(/^\d+(?:\.\d+)?[\s-]*(?:(?:fl|fluid)\.?[\s-]*)?(?:oz|ounces?)\.?\s+(?=(?:can|jar|package|packet|pkg)s?\b)/i, '')
     .replace(/^(?:(?:small|medium|large|heaping|heaped|scant|rounded)\s+)+/i, '');
 
   const unit = matchUnit(text) ?? (quantity === null ? null : 'each');
+  if (unit === 'floz') {
+    return { quantity: quantity === null ? null : Math.round((quantity / 8) * 1000) / 1000, unit: 'cup', optional };
+  }
   return { quantity, unit, optional };
 }

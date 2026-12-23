@@ -66,7 +66,7 @@ async function admit(identity: Identity): Promise<User> {
   }
   return tx(async (client) => {
     const invites = await client.query<{ householdId: number | null }>(
-      'SELECT household_id AS "householdId" FROM invites WHERE email = $1',
+      'SELECT household_id AS "householdId" FROM invites WHERE email = $1 FOR SHARE',
       [identity.email],
     );
     const invite = invites.rows[0];
