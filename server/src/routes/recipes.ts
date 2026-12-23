@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
+import { syncGroceryLists } from '../grocery.ts';
 import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
@@ -148,12 +149,15 @@ export function recipeRoutes(importer: Importer) {
     const id = readParam(c, 'id', idSchema);
     const householdId = c.get('householdId');
     await tx(async (client) => {
+      await lockHousehold(client, householdId);
       if (!(await ownsRecipe(client, householdId, id))) fail(404, 'not_found');
-      await client.query(`DELETE FROM meals WHERE recipe_id = $1 AND household_id = $2 AND status <> 'made'`, [
-        id,
-        householdId,
-      ]);
+      const removedMeals = await client.query<{ date: string }>(
+        `DELETE FROM meals WHERE recipe_id = $1 AND household_id = $2 AND status <> 'made' RETURNING date`,
+        [id, householdId],
+      );
       await client.query('DELETE FROM recipes WHERE id = $1 AND household_id = $2', [id, householdId]);
+      const mealDates = removedMeals.rows.map((meal) => meal.date);
+      await syncGroceryLists(client, householdId, mealDates);
     });
     return c.body(null, 204);
   });

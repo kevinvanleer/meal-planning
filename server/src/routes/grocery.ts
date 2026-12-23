@@ -3,6 +3,7 @@ import { etag } from 'hono/etag';
 import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
 import {
+  awaitsFirstBuild,
   checkItem,
   getGroceryList,
   getItem,
@@ -23,28 +24,41 @@ const manualItem = z.object({
   aisle: z.enum(AISLES).default('other'),
 });
 
+async function rebuild(householdId: number, monday: string): Promise<void> {
+  await tx(async (client) => {
+    await lockHousehold(client, householdId);
+    await rebuildGroceryList(client, householdId, monday);
+  });
+}
+
+async function buildIfMissing(householdId: number, monday: string): Promise<void> {
+  if (await awaitsFirstBuild(pool, householdId, monday)) await rebuild(householdId, monday);
+}
+
 export function groceryRoutes() {
   const app = new Hono<AppEnv>();
 
-  app.get('/weeks/:monday/grocery', etag(), async (c) =>
-    c.json(await getGroceryList(pool, c.get('householdId'), readParam(c, 'monday', mondaySchema))),
-  );
+  app.get('/weeks/:monday/grocery', etag(), async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const householdId = c.get('householdId');
+    await buildIfMissing(householdId, monday);
+    return c.json(await getGroceryList(pool, householdId, monday));
+  });
 
   app.post('/weeks/:monday/grocery/rebuild', async (c) => {
     const monday = readParam(c, 'monday', mondaySchema);
     const householdId = c.get('householdId');
-    await tx(async (client) => {
-      await lockHousehold(client, householdId);
-      await rebuildGroceryList(client, householdId, monday);
-    });
+    await rebuild(householdId, monday);
     return c.json(await getGroceryList(pool, householdId, monday));
   });
 
   app.post('/weeks/:monday/grocery/items', async (c) => {
     const monday = readParam(c, 'monday', mondaySchema);
     const body = await readBody(c, manualItem);
+    const householdId = c.get('householdId');
+    await buildIfMissing(householdId, monday);
     const item = await tx(async (client) => {
-      const list = await touchList(client, c.get('householdId'), monday);
+      const list = await touchList(client, householdId, monday);
       const { rows } = await client.query<{ id: number }>(
         `INSERT INTO grocery_list_items (list_id, label, quantity, unit, aisle, manual)
          VALUES ($1, $2, $3, $4, $5, true) RETURNING id`,
@@ -59,6 +73,7 @@ export function groceryRoutes() {
     const monday = readParam(c, 'monday', mondaySchema);
     const { shopped } = await readBody(c, z.object({ shopped: z.boolean() }));
     const householdId = c.get('householdId');
+    await buildIfMissing(householdId, monday);
     await tx(async (client) => {
       const list = await touchList(client, householdId, monday);
       await client.query(
@@ -129,7 +144,9 @@ export function groceryRoutes() {
     const monday = readParam(c, 'monday', mondaySchema);
     const apiKey = process.env.INSTACART_API_KEY;
     if (!apiKey) fail(501, 'not_configured');
-    const { items } = await getGroceryList(pool, c.get('householdId'), monday);
+    const householdId = c.get('householdId');
+    await buildIfMissing(householdId, monday);
+    const { items } = await getGroceryList(pool, householdId, monday);
     const unchecked = items.filter((item) => !item.checked);
     if (unchecked.length === 0) fail(409, 'nothing_to_buy');
     return c.json({ url: await createShoppingPage(monday, unchecked, apiKey) });

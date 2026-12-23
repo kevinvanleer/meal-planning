@@ -359,6 +359,38 @@ describe('grocery list', () => {
     assert.deepEqual((await checkedLabels()).find(([label]) => label === 'beef'), ['beef', 2, false]);
   });
 
+  it('follows plan edits without an explicit rebuild until it is shopped', async () => {
+    const labels = async (monday = MONDAY) =>
+      (await ok<GroceryList>(DAD, 'GET', `/weeks/${monday}/grocery`)).items.map((item) => item.label);
+    await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/generate`);
+    assert.deepEqual(await labels(), ['beef']);
+
+    const salad = await addRecipe(DAD, 'Salad', ['2 cup spinach']);
+    await plan({ [MONDAY]: salad });
+    assert.deepEqual(await labels(), ['spinach']);
+    await ok(DAD, 'POST', '/meals/swap', { dateA: MONDAY, dateB: NEXT_MONDAY });
+    assert.deepEqual([await labels(), await labels(NEXT_MONDAY)], [[], ['spinach']]);
+    await ok(DAD, 'POST', `/meals/${NEXT_MONDAY}/repick`);
+    assert.deepEqual(await labels(NEXT_MONDAY), ['beef']);
+    await ok(DAD, 'DELETE', `/meals/${NEXT_MONDAY}`);
+    assert.deepEqual(await labels(NEXT_MONDAY), []);
+
+    await plan({ [TUESDAY]: salad });
+    await ok(DAD, 'PUT', `/weeks/${MONDAY}/grocery/shopped`, { shopped: true });
+    await ok(DAD, 'DELETE', `/recipes/${salad}`);
+    const shopped = await ok<GroceryList>(DAD, 'GET', `/weeks/${MONDAY}/grocery`);
+    assert.deepEqual(shopped.items.map((item) => item.label), ['spinach']);
+    assert.deepEqual(shopped.diff!.toRemove.map((item) => item.label), ['spinach']);
+  });
+
+  it('builds a missing list on first read for a week that already has meals', async () => {
+    await oneItemList();
+    await pool.query('DELETE FROM grocery_lists');
+    const list = await ok<GroceryList>(DAD, 'GET', `/weeks/${MONDAY}/grocery`);
+    assert.deepEqual(list.items.map((item) => item.label), ['beef']);
+  });
+
   it('answers 304 until the list changes', async () => {
     const itemId = await oneItemList();
     const path = `/weeks/${MONDAY}/grocery`;

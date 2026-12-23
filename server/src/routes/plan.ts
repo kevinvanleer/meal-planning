@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { addDays, mondayOf, weekDates, weekdayIndex } from '../dates.ts';
 import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
-import { isShopped, onHandIngredientIds } from '../grocery.ts';
+import { isShopped, onHandIngredientIds, syncGroceryLists } from '../grocery.ts';
 import { dateSchema, fail, mondaySchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { TAG_KINDS } from '../import/types.ts';
@@ -223,6 +223,8 @@ async function recordStatusChange(db: Db, householdId: number, meal: Omit<MealRo
   await setOnHand(db, householdId, meal.date, orphans);
 }
 
+const withNextWeek = (date: string) => [date, addDays(date, 7)];
+
 async function applyUseUp(db: Db, householdId: number, date: string, option: UseUpOption): Promise<void> {
   const deferred = (await getMeal(db, householdId, date))!;
   if (option.type === 'move') {
@@ -299,6 +301,7 @@ export function planRoutes() {
       for (const slot of slots) {
         await insertMeal(client, householdId, { ...slot, status: 'planned', notes: null, headcount: null });
       }
+      await syncGroceryLists(client, householdId, [monday]);
     });
     return c.json(await describeWeek(householdId, monday));
   });
@@ -335,16 +338,23 @@ export function planRoutes() {
       if (existing) await updateMeal(client, { ...meal, id: existing.id });
       else await insertMeal(client, householdId, meal);
       if (replacesDish || meal.status !== kept.status) await recordStatusChange(client, householdId, meal);
+      await syncGroceryLists(client, householdId, withNextWeek(date));
     });
     return c.json((await describeDays(householdId, [date]))[0]!);
   });
 
   app.delete('/meals/:date', async (c) => {
-    const { rowCount } = await pool.query(
-      `DELETE FROM meals WHERE household_id = $1 AND date = $2 AND meal_type = 'dinner'`,
-      [c.get('householdId'), readParam(c, 'date', dateSchema)],
-    );
-    if (rowCount === 0) fail(404, 'not_found');
+    const date = readParam(c, 'date', dateSchema);
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const { rowCount } = await client.query(
+        `DELETE FROM meals WHERE household_id = $1 AND date = $2 AND meal_type = 'dinner'`,
+        [householdId, date],
+      );
+      if (rowCount === 0) fail(404, 'not_found');
+      await syncGroceryLists(client, householdId, [date]);
+    });
     return c.body(null, 204);
   });
 
@@ -368,6 +378,7 @@ export function planRoutes() {
       const repicked = { ...meal, recipeId: picked.id, offReason: null, status: 'planned' as const };
       await updateMeal(client, repicked);
       await recordStatusChange(client, householdId, repicked);
+      await syncGroceryLists(client, householdId, withNextWeek(date));
     });
     return c.json((await describeDays(householdId, [date]))[0]!);
   });
@@ -383,6 +394,7 @@ export function planRoutes() {
         [householdId, dateA, dateB],
       );
       if (rowCount === 0) fail(404, 'not_found');
+      await syncGroceryLists(client, householdId, [dateA, dateB]);
     });
     return c.json({ days: await describeDays(householdId, [dateA, dateB]) });
   });
@@ -406,6 +418,7 @@ export function planRoutes() {
       );
       if (!option) fail(409, 'option_unavailable');
       await applyUseUp(client, householdId, date, option);
+      await syncGroceryLists(client, householdId, withNextWeek(date));
     });
     return c.json(await describeWeek(householdId, mondayOf(date)));
   });

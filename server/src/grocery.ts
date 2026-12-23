@@ -1,4 +1,4 @@
-import { addDays } from './dates.ts';
+import { addDays, mondayOf } from './dates.ts';
 import type { Db } from './db.ts';
 
 export type PlannedLine = {
@@ -240,6 +240,22 @@ export async function rebuildGroceryList(db: Db, householdId: number, monday: st
   await db.query('DELETE FROM grocery_list_items WHERE id = ANY($1::bigint[])', [
     [...stale.values()].map((item) => item.id),
   ]);
+}
+
+export async function syncGroceryLists(db: Db, householdId: number, dates: string[]): Promise<void> {
+  for (const monday of [...new Set(dates.map(mondayOf))].sort()) {
+    await rebuildGroceryList(db, householdId, monday);
+  }
+}
+
+export async function awaitsFirstBuild(db: Db, householdId: number, monday: string): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 WHERE EXISTS (
+         SELECT 1 FROM meals WHERE household_id = $1 AND date BETWEEN $2 AND $3)
+       AND NOT EXISTS (SELECT 1 FROM grocery_lists WHERE household_id = $1 AND week_start = $2)`,
+    [householdId, monday, addDays(monday, 6)],
+  );
+  return rowCount === 1;
 }
 
 export async function checkItem(db: Db, itemId: number, userId: number): Promise<boolean> {
