@@ -14,6 +14,7 @@ import {
 import { fail, idSchema, mondaySchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { AISLES } from '../import/types.ts';
+import { createShoppingPage } from '../instacart.ts';
 
 const manualItem = z.object({
   label: z.string().trim().min(1).max(200),
@@ -124,7 +125,15 @@ export function groceryRoutes() {
     return c.body(null, 204);
   });
 
-  app.post('/weeks/:monday/instacart', () => fail(501, 'not_configured'));
+  app.post('/weeks/:monday/instacart', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const apiKey = process.env.INSTACART_API_KEY;
+    if (!apiKey) fail(501, 'not_configured');
+    const { items } = await getGroceryList(pool, c.get('householdId'), monday);
+    const unchecked = items.filter((item) => !item.checked);
+    if (unchecked.length === 0) fail(409, 'nothing_to_buy');
+    return c.json({ url: await createShoppingPage(monday, unchecked, apiKey) });
+  });
 
   return app;
 }

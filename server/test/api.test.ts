@@ -4,7 +4,10 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
 import type { GroceryList } from '../src/grocery.ts';
+import type { Importer } from '../src/import/types.ts';
 import { migrate } from '../src/migrate.ts';
+import { seedPrototype } from '../src/tools/seed-prototype.ts';
+import type { PrototypeSeed } from '../src/tools/seed-prototype.ts';
 import { calls, fakeImporter } from './fakeImporter.ts';
 
 const DAD = 'dad@example.com';
@@ -319,6 +322,28 @@ describe('grocery list', () => {
     assert.deepEqual(list.diff!.toRemove.map((item) => item.label), ['beef']);
   });
 
+  it('sends only unchecked items to Instacart', async (t) => {
+    const itemId = await oneItemList();
+    const path = `/weeks/${MONDAY}/instacart`;
+    delete process.env.INSTACART_API_KEY;
+    assert.equal(await status(DAD, 'POST', path), 501);
+    process.env.INSTACART_API_KEY = 'test-key';
+    try {
+      await ok(DAD, 'POST', `/weeks/${MONDAY}/grocery/items`, { label: 'Paper towels' });
+      await ok(DAD, 'PUT', `/grocery/items/${itemId}/check`, { checked: true });
+      const upstream = t.mock.method(globalThis, 'fetch', async () =>
+        Response.json({ products_link_url: 'https://example.com/list' }),
+      );
+      assert.deepEqual(await ok(DAD, 'POST', path), { url: 'https://example.com/list' });
+      const [, init] = upstream.mock.calls[0]!.arguments as unknown as [URL, RequestInit];
+      assert.deepEqual(JSON.parse(String(init.body)).line_items, [{ name: 'Paper towels' }]);
+      assert.equal(await status(NEIGHBOR, 'POST', path), 409);
+      assert.equal(upstream.mock.callCount(), 1);
+    } finally {
+      delete process.env.INSTACART_API_KEY;
+    }
+  });
+
   it('leaves pantry staples off', async () => {
     const recipe = await ok(DAD, 'GET', `/recipes/${await addRecipe(DAD, 'Stew', ['1 lb beef', '1 tsp salt'])}`);
     await plan({ [MONDAY]: recipe.id });
@@ -386,5 +411,67 @@ describe('use what you bought', () => {
     assert.deepEqual(await groceryLabels(NEXT_MONDAY), ['rice']);
     await ok(DAD, 'PUT', `/meals/${SUNDAY}`, { status: 'planned' });
     assert.deepEqual((await groceryLabels(NEXT_MONDAY)).sort(), ['rice', 'spinach']);
+  });
+});
+
+describe('prototype seed', () => {
+  const recipe = { instructions: 'Cook.', prepSteps: ['Chop'], tips: [], active: true, rating: null };
+  const seed: PrototypeSeed = {
+    recipes: [
+      { ...recipe, name: 'Crack Chicken', ingredients: ['1 lb chicken', '1 cup flour'], rating: 5 },
+      { ...recipe, name: 'Pork Chops', ingredients: ['3 each pork'], active: false },
+      { ...recipe, name: 'Flaky Pie', ingredients: ['1 cup flour'] },
+      { ...recipe, name: 'Date Night', ingredients: [] },
+    ],
+    meals: [
+      { date: MONDAY, recipe: 'Crack Chicken', status: 'made', notes: 'Tasty' },
+      { date: TUESDAY, recipe: 'Date Night', status: 'planned', notes: null },
+      { date: WEDNESDAY, recipe: 'Flaky Pie', status: 'deferred', notes: null },
+    ],
+  };
+  const run = (importer: Importer) =>
+    seedPrototype({
+      seed,
+      importer,
+      householdName: 'Prototype',
+      ownerEmails: ['Owner@example.com'],
+      retryDelayMs: 0,
+    });
+
+  it('survives a failed recipe, completes on rerun, then changes nothing', async () => {
+    let failures = 0;
+    const flaky: Importer = {
+      ...fakeImporter,
+      async enrich(raw) {
+        if (raw.name === 'Flaky Pie') {
+          failures += 1;
+          throw new Error('model down');
+        }
+        return fakeImporter.enrich(raw);
+      },
+    };
+    assert.deepEqual(await run(flaky), { recipesAdded: 2, recipesFailed: 1, mealsAdded: 2, mealsSkipped: 1 });
+    assert.equal(failures, 3);
+    assert.deepEqual(await run(fakeImporter), { recipesAdded: 1, recipesFailed: 0, mealsAdded: 1, mealsSkipped: 2 });
+    assert.deepEqual(await run(fakeImporter), { recipesAdded: 0, recipesFailed: 0, mealsAdded: 0, mealsSkipped: 3 });
+
+    const owner = 'owner@example.com';
+    const me = await ok(owner, 'GET', '/me');
+    assert.equal(me.household.name, 'Prototype');
+    assert.deepEqual(
+      me.members.map((member: any) => [member.name, member.restrictions, member.usuallyEats]),
+      [['Dad', [], true], ['Mom', ['gluten'], true], ['Daughter', [], true], ['Son', [], false]],
+    );
+    const { recipes } = await ok(owner, 'GET', '/recipes');
+    assert.deepEqual(
+      recipes.map((saved: any) => [saved.name, saved.rating, saved.active]),
+      [['Crack Chicken', 5, true], ['Flaky Pie', null, true], ['Pork Chops', null, false]],
+    );
+    assert.ok(recipes.every((saved: any) => saved.tags.some((tag: any) => tag.value === 'household_ok' && tag.verified)));
+    const { days } = await ok(owner, 'GET', `/weeks/${MONDAY}`);
+    assert.deepEqual(
+      days.slice(0, 3).map(({ meal }: any) => [meal.recipe?.name ?? meal.offReason, meal.status, meal.notes]),
+      [['Crack Chicken', 'made', 'Tasty'], ['Date Night', 'planned', null], ['Flaky Pie', 'deferred', null]],
+    );
   });
 });
