@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
 import { label, MEAL_TYPES, shortDate } from './format.ts';
+import { addJob, importJob, onRecipesChanged, recipesChanged, suggestJob } from './jobs.ts';
+import type { Candidate, Job } from './jobs.ts';
 import { caloriesLabel, isPartialEstimate, servingFacts, usableNutrition } from './nutrition.ts';
 import { quickFacts, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
@@ -13,11 +15,45 @@ const open = (id: number) => {
 
 const GeneratedBadge = () => <span className="badge">Written by Cumin</span>;
 
+const useJob = <T,>(job: Job<T>) => useSyncExternalStore(job.subscribe, job.get);
+
+function Waiting({ since, children }: { since: number; children: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <p className="notice">
+      <progress aria-label="Working" />
+      {children} <span aria-hidden="true">{Math.max(0, Math.round((now - since) / 1000))} s</span>
+    </p>
+  );
+}
+
+function search() {
+  const previous = suggestJob.get().result?.candidates ?? [];
+  return suggestJob.run(
+    async () => {
+      const { candidates } = await api<{ candidates: Candidate[] }>('/suggestions', 'POST', {});
+      return { candidates: candidates.length ? candidates : previous, empty: !candidates.length };
+    },
+    {
+      describe: errorMessage,
+      settled: ({ error }, watched) => {
+        if (!watched) toast(error ? "Suggestions didn't load. Open Suggest to retry." : 'Suggestions are ready');
+      },
+    },
+  );
+}
+
 export function Recipes() {
   const { data, error, reload } = useLoad(() => api<{ recipes: Recipe[] }>('/recipes'), 'recipes');
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const searching = useJob(suggestJob).since !== null;
+  useEffect(() => onRecipesChanged(() => void reload()), [reload]);
   const matches = data?.recipes.filter((recipe) =>
     `${recipe.name} ${tagSummary(recipe)}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
@@ -29,8 +65,9 @@ export function Recipes() {
         <button className="primary" onClick={() => setAdding(true)}>
           Add recipe
         </button>
-        <button onClick={() => setSuggesting(true)}>Suggest recipes for us</button>
+        <button onClick={() => setSuggesting(true)}>{searching ? 'Searching… tap to view' : 'Suggest recipes for us'}</button>
       </div>
+      <small>Each search for suggestions uses one of this month's imports.</small>
       <input type="search" aria-label="Search recipes" placeholder="Search recipes" value={query} onChange={(event) => setQuery(event.target.value)} />
       {!matches && <Pending error={error} retry={reload} />}
       {data?.recipes.length === 0 && <p className="status muted">No recipes yet. Add a link, a photo, or type one in.</p>}
@@ -52,44 +89,58 @@ export function Recipes() {
         ))}
       </ul>
       {adding && <AddRecipe onClose={() => setAdding(false)} onAdded={() => void reload()} />}
-      {suggesting && <Suggestions onClose={() => setSuggesting(false)} onImported={() => void reload()} />}
+      {suggesting && <Suggestions onClose={() => setSuggesting(false)} />}
     </>
   );
 }
 
 function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
-  const [busy, run] = useBusy();
-  const [error, setError] = useState('');
+  const adding = useJob(addJob);
+  const busy = adding.since !== null;
   const [url, setUrl] = useState('');
   const [name, setName] = useState('');
   const [servings, setServings] = useState(3);
   const [lines, setLines] = useState('');
   const [instructions, setInstructions] = useState('');
   const [wish, setWish] = useState('');
-  const [pending, setPending] = useState('');
+
+  useEffect(() => addJob.watch(), []);
+  useEffect(() => {
+    if (adding.result === null) return;
+    addJob.reset();
+    open(adding.result);
+  }, [adding.result]);
 
   const save = (
     path: string,
     body: unknown,
-    waiting = 'Reading the recipe. This can take up to a minute.',
-    report = (failure: unknown) => setError(errorMessage(failure)),
+    note = 'Reading the recipe. This can take up to a minute.',
+    describe = errorMessage,
+    announce = false,
   ) =>
-    run(async () => {
-      setError('');
-      setPending(waiting);
-      try {
-        open((await api<RecipeDetail>(path, 'POST', body)).id);
-      } catch (failure) {
-        report(failure);
-      }
+    addJob.run(async () => (await api<RecipeDetail>(path, 'POST', body)).id, {
+      note,
+      describe,
+      settled: ({ error }, watched) => {
+        if (error) {
+          if (announce || !watched) toast(error);
+        } else if (!watched) {
+          addJob.reset();
+          recipesChanged();
+          toast('Your recipe is ready');
+        }
+      },
     });
   const write = () =>
-    save('/recipes/generate', { request: wish.trim() }, 'Writing your recipe. This takes about 20 seconds.', (failure) =>
-      toast(
+    save(
+      '/recipes/generate',
+      { request: wish.trim() },
+      'Writing your recipe. This takes about 20 seconds.',
+      (failure) =>
         failure instanceof ApiError && failure.code === 'no_recipe'
           ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
           : errorMessage(failure),
-      ),
+      true,
     );
   const upload = (label: string, accept: string, capture?: 'environment') => (
     <label>
@@ -111,13 +162,8 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   return (
     <Modal title="Add recipe" onClose={onClose}>
       <div aria-live="polite">
-        {busy && (
-          <p className="notice">
-            <progress aria-label="Working" />
-            {pending}
-          </p>
-        )}
-        {error && <p className="notice error">{error}</p>}
+        {adding.since !== null && <Waiting since={adding.since}>{adding.note}</Waiting>}
+        {adding.error && <p className="notice error">{adding.error}</p>}
       </div>
       <form
         onSubmit={(event) => {
@@ -248,55 +294,73 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
   );
 }
 
-type Candidate = { title: string; url: string; summary: string };
+function Suggestions({ onClose }: { onClose: () => void }) {
+  const { since, result, error } = useJob(suggestJob);
 
-function Suggestions({ onClose, onImported }: { onClose: () => void; onImported: () => void }) {
-  const { data, error, reload } = useLoad(() => api<{ candidates: Candidate[] }>('/suggestions', 'POST', {}), 'suggestions');
-  const [imports, setImports] = useState<Record<string, { id?: number; error?: string }>>({});
-
-  const add = async (url: string) => {
-    setImports((current) => ({ ...current, [url]: {} }));
-    try {
-      const { id } = await api<RecipeDetail>('/imports/url', 'POST', { url });
-      setImports((current) => ({ ...current, [url]: { id } }));
-      onImported();
-    } catch (failure) {
-      setImports((current) => ({ ...current, [url]: { error: errorMessage(failure) } }));
-    }
-  };
+  useEffect(() => {
+    const stop = suggestJob.watch();
+    const state = suggestJob.get();
+    if (!state.result && !state.error) void search();
+    return stop;
+  }, []);
 
   return (
     <Modal title="Suggestions" onClose={onClose}>
-      {!data && !error && <p className="muted">Looking for recipes. This can take up to a minute.</p>}
-      {!data && error && <Pending error={error} retry={reload} />}
-      {data?.candidates.length === 0 && <p className="muted">No suggestions this time. Try adding more tastes in Settings.</p>}
+      <div aria-live="polite">
+        {since !== null && <Waiting since={since}>Looking for recipes. This can take up to a minute or two.</Waiting>}
+        {error && <p className="notice error">{error}</p>}
+      </div>
+      {result?.empty && (
+        <p className="muted">No new suggestions this time. Add more cuisines in Settings, or use "Write me one" under Add recipe.</p>
+      )}
       <ul className="list">
-        {data?.candidates.map((candidate) => {
-          const state = imports[candidate.url];
-          return (
-            <li key={candidate.url} className="option">
-              <p>
-                <strong>{candidate.title}</strong>
-              </p>
-              <p className="muted">{candidate.summary}</p>
-              {/^https?:/.test(candidate.url) && (
-                <a href={candidate.url} target="_blank" rel="noreferrer">
-                  View source
-                </a>
-              )}
-              {state?.error && <p className="notice error">{state.error}</p>}
-              {state?.id ? (
-                <a href={`#recipes/${state.id}`}>Imported. Open recipe</a>
-              ) : (
-                <button disabled={state !== undefined && !state.error} onClick={() => void add(candidate.url)}>
-                  {state && !state.error ? 'Importing…' : 'Import'}
-                </button>
-              )}
-            </li>
-          );
-        })}
+        {result?.candidates.map((candidate) => (
+          <Suggestion key={candidate.url} candidate={candidate} />
+        ))}
       </ul>
+      {since === null && (result || error) && (
+        <>
+          <button className="wide" onClick={() => void search()}>
+            {result ? 'Search again' : 'Retry'}
+          </button>
+          <small>Uses one of this month's imports.</small>
+        </>
+      )}
     </Modal>
+  );
+}
+
+function Suggestion({ candidate }: { candidate: Candidate }) {
+  const job = importJob(candidate.url);
+  const { since, result, error } = useJob(job);
+  const add = () =>
+    job.run(async () => (await api<RecipeDetail>('/imports/url', 'POST', { url: candidate.url })).id, {
+      describe: errorMessage,
+      settled: (state) => {
+        if (state.error === null) recipesChanged();
+      },
+    });
+
+  return (
+    <li className="option">
+      <p>
+        <strong>{candidate.title}</strong>
+      </p>
+      <p className="muted">{candidate.summary}</p>
+      {/^https?:/.test(candidate.url) && (
+        <a href={candidate.url} target="_blank" rel="noreferrer">
+          View source
+        </a>
+      )}
+      {error && <p className="notice error">{error}</p>}
+      {result !== null ? (
+        <a href={`#recipes/${result}`}>Imported. Open recipe</a>
+      ) : (
+        <button disabled={since !== null} onClick={() => void add()}>
+          {since !== null ? 'Importing…' : 'Import'}
+        </button>
+      )}
+    </li>
   );
 }
 
