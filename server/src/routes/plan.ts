@@ -1,16 +1,17 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { z } from 'zod';
 import { addDays, mondayOf, weekDates, weekdayIndex } from '../dates.ts';
 import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
 import { isShopped, onHandIngredientIds, syncGroceryLists } from '../grocery.ts';
-import { dateSchema, fail, mealTypeSchema, mondaySchema, readBody, readMealType, readParam } from '../http.ts';
+import { dateSchema, fail, idSchema, mealTypeSchema, mondaySchema, readBody, readMealType, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { TAG_KINDS } from '../import/types.ts';
-import type { MealType } from '../import/types.ts';
-import { breaksCrockpotLimit, isSafeFor, pickRecipe, planWeek } from '../planner.ts';
+import type { MealType, Provides } from '../import/types.ts';
+import { MAX_SIDES, breaksCrockpotLimit, isSafeFor, missingComponents, pickRecipe, pickSides, planWeek } from '../planner.ts';
 import type { PlannerContext, TemplateSlot } from '../planner.ts';
-import { listPlanningRecipes, listRecipes, ownsRecipe } from '../recipes.ts';
+import { listPlanningRecipes, listRecipes, ownsRecipe, ownsSide } from '../recipes.ts';
 import type { RecipeSummary } from '../recipes.ts';
 import { isLaterSlot, rankUseUpOptions } from '../useup.ts';
 import type { Perishable, UseUpOption } from '../useup.ts';
@@ -21,6 +22,7 @@ type MealRow = {
   date: string;
   mealType: MealType;
   recipeId: number | null;
+  sideRecipeIds: number[];
   offReason: string | null;
   status: 'planned' | 'made' | 'deferred';
   notes: string | null;
@@ -39,7 +41,8 @@ type TemplateRow = {
   offReason: string | null;
 };
 
-const MEAL_COLUMNS = `id, date, meal_type AS "mealType", recipe_id AS "recipeId", off_reason AS "offReason", status, notes, headcount`;
+const MEAL_COLUMNS = `id, date, meal_type AS "mealType", recipe_id AS "recipeId", off_reason AS "offReason", status, notes, headcount,
+  COALESCE((SELECT json_agg(s.recipe_id ORDER BY s.position) FROM meal_sides s WHERE s.meal_id = meals.id), '[]') AS "sideRecipeIds"`;
 const TEMPLATE_COLUMNS = `weekday, meal_type AS "mealType", kind, tag_kind AS "tagKind", tag_value AS "tagValue",
   recipe_id AS "recipeId", off_reason AS "offReason"`;
 
@@ -73,6 +76,7 @@ const useUpChoice = z.discriminatedUnion('type', [
   z.object({ type: z.literal('move'), date: dateSchema }),
   z.object({ type: z.literal('replace'), date: dateSchema }),
   z.object({ type: z.literal('recipe'), date: dateSchema, recipeId }),
+  z.object({ type: z.literal('side'), date: dateSchema, recipeId }),
   z.object({ type: z.literal('carry_over') }),
 ]);
 
@@ -102,10 +106,12 @@ async function updateMeal(db: Db, meal: MealRow): Promise<void> {
   );
 }
 
-async function insertMeal(db: Db, householdId: number, meal: Omit<MealRow, 'id'>): Promise<void> {
-  await db.query(
+type NewMeal = Omit<MealRow, 'id' | 'sideRecipeIds'>;
+
+async function insertMeal(db: Db, householdId: number, meal: NewMeal): Promise<number> {
+  const { rows } = await db.query<{ id: number }>(
     `INSERT INTO meals (household_id, date, meal_type, recipe_id, off_reason, status, notes, headcount)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
     [
       householdId,
       meal.date,
@@ -117,20 +123,40 @@ async function insertMeal(db: Db, householdId: number, meal: Omit<MealRow, 'id'>
       meal.headcount,
     ],
   );
+  return rows[0]!.id;
 }
 
-function presentMeal({ recipeId, ...meal }: MealRow, recipes: RecipeSummary[]) {
-  return { ...meal, recipe: recipes.find((recipe) => recipe.id === recipeId) ?? null };
+async function addSide(db: Db, mealId: number, sideId: number, { auto }: { auto: boolean }): Promise<void> {
+  await db.query(
+    `INSERT INTO meal_sides (meal_id, recipe_id, position, auto)
+     SELECT $1, $2, COALESCE(max(position) + 1, 0), $3 FROM meal_sides WHERE meal_id = $1`,
+    [mealId, sideId, auto],
+  );
+}
+
+function presentMeal(
+  { recipeId, sideRecipeIds, ...meal }: MealRow,
+  recipes: RecipeSummary[],
+  mealComponents: Provides[],
+) {
+  const recipeById = new Map(recipes.map((recipe) => [recipe.id, recipe]));
+  const recipe = recipeById.get(recipeId ?? -1) ?? null;
+  const sides = sideRecipeIds.flatMap((id) => recipeById.get(id) ?? []);
+  const missing = recipe ? missingComponents(mealComponents, [recipe, ...sides]) : [];
+  return { ...meal, recipe, sides, missing };
 }
 
 async function describeDays(householdId: number, dates: string[]) {
   const sorted = [...dates].sort();
-  const [meals, recipes] = await Promise.all([
+  const [meals, recipes, { mealComponents }] = await Promise.all([
     listMeals(pool, householdId, sorted[0]!, sorted.at(-1)!),
     listRecipes(pool, householdId),
+    getHousehold(pool, householdId),
   ]);
   return dates.map((date) => {
-    const planned = meals.filter((meal) => meal.date === date).map((meal) => presentMeal(meal, recipes));
+    const planned = meals
+      .filter((meal) => meal.date === date)
+      .map((meal) => presentMeal(meal, recipes, mealComponents));
     return { date, meal: planned.find((meal) => meal.mealType === 'dinner') ?? null, meals: planned };
   });
 }
@@ -170,6 +196,7 @@ async function loadPlannerContext(db: Db, householdId: number, monday: string): 
     members: await listMembers(db, householdId),
     previousWeekRecipeIds: previousWeek.flatMap((meal) => meal.recipeId ?? []),
     onHandIngredientIds: await onHandIngredientIds(db, householdId, monday),
+    mealComponents: (await getHousehold(db, householdId)).mealComponents,
     rng: Math.random,
   };
 }
@@ -228,19 +255,20 @@ async function setOnHand(db: Db, householdId: number, from: Slot, items: Perisha
 async function markOnHandUsed(
   db: Db,
   householdId: number,
-  cooked: { recipeId: number; date: string },
+  cooked: { recipeIds: number[]; date: string },
 ): Promise<void> {
   await db.query(
     `UPDATE on_hand_items SET used_at = now()
      WHERE household_id = $1 AND used_at IS NULL AND from_meal_date < $3 AND ingredient_id IN (
-       SELECT ingredient_id FROM recipe_ingredients WHERE recipe_id = $2)`,
-    [householdId, cooked.recipeId, cooked.date],
+       SELECT ingredient_id FROM recipe_ingredients WHERE recipe_id = ANY($2::bigint[]))`,
+    [householdId, cooked.recipeIds, cooked.date],
   );
 }
 
 async function recordStatusChange(db: Db, householdId: number, meal: Omit<MealRow, 'id'>): Promise<void> {
   if (meal.status === 'made' && meal.recipeId) {
-    await markOnHandUsed(db, householdId, { recipeId: meal.recipeId, date: meal.date });
+    const recipeIds = [meal.recipeId, ...meal.sideRecipeIds];
+    await markOnHandUsed(db, householdId, { recipeIds, date: meal.date });
   }
   if (meal.status !== 'deferred') return setOnHand(db, householdId, meal, []);
   const monday = mondayOf(meal.date);
@@ -281,7 +309,33 @@ async function applyUseUp(db: Db, householdId: number, slot: Slot, option: UseUp
       });
     }
   }
+  if (option.type === 'side') {
+    const planned = (await getMeal(db, householdId, { date: option.date, mealType }))!;
+    await addSide(db, planned.id, option.recipeId, { auto: false });
+  }
   await setOnHand(db, householdId, slot, option.orphans);
+}
+
+async function changeSides(c: Context<AppEnv>, change: (client: Db, meal: MealRow) => Promise<void>) {
+  const slot = { date: readParam(c, 'date', dateSchema), mealType: readMealType(c) };
+  const householdId = c.get('householdId');
+  await tx(async (client) => {
+    await lockHousehold(client, householdId);
+    const meal = await getMeal(client, householdId, slot);
+    if (!meal) fail(404, 'not_found');
+    if (meal.recipeId === null) fail(409, 'meal_has_no_main');
+    await change(client, meal);
+    if (meal.status !== 'planned') {
+      await recordStatusChange(client, householdId, (await getMeal(client, householdId, slot))!);
+    }
+    await syncGroceryLists(client, householdId, withNextWeek(slot.date));
+  });
+  return (await describeDays(householdId, [slot.date]))[0]!;
+}
+
+async function requireNewSide(db: Db, householdId: number, meal: MealRow, sideId: number): Promise<void> {
+  if (!(await ownsSide(db, householdId, sideId))) fail(404, 'side_not_found');
+  if ([meal.recipeId, ...meal.sideRecipeIds].includes(sideId)) fail(409, 'side_already_added');
 }
 
 export function planRoutes() {
@@ -341,7 +395,8 @@ export function planRoutes() {
         existing: await listMeals(client, householdId, monday, addDays(monday, 6)),
       });
       for (const slot of slots) {
-        await insertMeal(client, householdId, { ...slot, status: 'planned', notes: null, headcount: null });
+        const mealId = await insertMeal(client, householdId, { ...slot, status: 'planned', notes: null, headcount: null });
+        for (const sideId of slot.sideRecipeIds) await addSide(client, mealId, sideId, { auto: true });
       }
       await syncGroceryLists(client, householdId, [monday]);
     });
@@ -362,6 +417,7 @@ export function planRoutes() {
       const kept = existing ?? {
         ...slot,
         recipeId: null,
+        sideRecipeIds: [] as number[],
         offReason: null,
         status: 'planned' as const,
         notes: null,
@@ -372,13 +428,22 @@ export function planRoutes() {
       const meal = {
         ...kept,
         ...(body.recipeId && { recipeId: body.recipeId, offReason: null }),
-        ...(body.offReason && { offReason: body.offReason, recipeId: null }),
+        ...(body.offReason && { offReason: body.offReason, recipeId: null, sideRecipeIds: [] }),
         status: body.status ?? (replacesDish ? 'planned' : kept.status),
         notes: body.notes === undefined ? kept.notes : body.notes,
         headcount: body.headcount === undefined ? kept.headcount : body.headcount,
       };
       if (existing) await updateMeal(client, { ...meal, id: existing.id });
       else await insertMeal(client, householdId, meal);
+      if (existing && meal.recipeId === null) {
+        await client.query('DELETE FROM meal_sides WHERE meal_id = $1', [existing.id]);
+      }
+      if (body.recipeId && meal.sideRecipeIds.includes(body.recipeId)) {
+        await client.query('DELETE FROM meal_sides WHERE meal_id = $1 AND recipe_id = $2', [
+          existing!.id,
+          body.recipeId,
+        ]);
+      }
       if (replacesDish || meal.status !== kept.status) await recordStatusChange(client, householdId, meal);
       await syncGroceryLists(client, householdId, withNextWeek(slot.date));
     });
@@ -413,7 +478,8 @@ export function planRoutes() {
       if (!meal) fail(404, 'not_found');
       const template = weekTemplate(await listTemplateRows(client, householdId), mealType);
       const slot = template[weekdayIndex(date)] as TemplateSlot;
-      const picked = pickRecipe(await loadPlannerContext(client, householdId, monday), {
+      const context = await loadPlannerContext(client, householdId, monday);
+      const picked = pickRecipe(context, {
         date,
         mealType,
         slot: slot.kind === 'tag' ? slot : { kind: 'free' },
@@ -423,10 +489,52 @@ export function planRoutes() {
       if (!picked) fail(409, 'no_candidate');
       const repicked = { ...meal, recipeId: picked.id, offReason: null, status: 'planned' as const };
       await updateMeal(client, repicked);
+      await client.query('DELETE FROM meal_sides WHERE meal_id = $1 AND (auto OR recipe_id = $2)', [
+        meal.id,
+        picked.id,
+      ]);
+      const { sideRecipeIds } = (await getMeal(client, householdId, { date, mealType }))!;
+      const keptSides = context.recipes.filter((recipe) => sideRecipeIds.includes(recipe.id));
+      for (const side of pickSides(context, { date, mealType, main: picked, keptSides })) {
+        await addSide(client, meal.id, side.id, { auto: true });
+      }
       await recordStatusChange(client, householdId, repicked);
       await syncGroceryLists(client, householdId, withNextWeek(date));
     });
     return c.json((await describeDays(householdId, [date]))[0]!);
+  });
+
+  app.post('/meals/:date/sides', async (c) => {
+    const body = await readBody(c, z.object({ recipeId }));
+    const day = await changeSides(c, async (client, meal) => {
+      await requireNewSide(client, c.get('householdId'), meal, body.recipeId);
+      if (meal.sideRecipeIds.length >= MAX_SIDES) fail(409, 'side_limit_reached');
+      await addSide(client, meal.id, body.recipeId, { auto: false });
+    });
+    return c.json(day, 201);
+  });
+
+  app.put('/meals/:date/sides/:recipeId', async (c) => {
+    const replacedId = readParam(c, 'recipeId', idSchema);
+    const body = await readBody(c, z.object({ recipeId }));
+    const day = await changeSides(c, async (client, meal) => {
+      if (!meal.sideRecipeIds.includes(replacedId)) fail(404, 'side_not_found');
+      await requireNewSide(client, c.get('householdId'), meal, body.recipeId);
+      await client.query(
+        'UPDATE meal_sides SET recipe_id = $3, auto = false WHERE meal_id = $1 AND recipe_id = $2',
+        [meal.id, replacedId, body.recipeId],
+      );
+    });
+    return c.json(day);
+  });
+
+  app.delete('/meals/:date/sides/:recipeId', async (c) => {
+    const removedId = readParam(c, 'recipeId', idSchema);
+    const day = await changeSides(c, async (client, meal) => {
+      if (!meal.sideRecipeIds.includes(removedId)) fail(404, 'side_not_found');
+      await client.query('DELETE FROM meal_sides WHERE meal_id = $1 AND recipe_id = $2', [meal.id, removedId]);
+    });
+    return c.json(day);
   });
 
   app.post('/meals/swap', async (c) => {
@@ -465,7 +573,7 @@ export function planRoutes() {
         (candidate) =>
           candidate.type === choice.type &&
           (choice.type === 'carry_over' || ('date' in candidate && candidate.date === choice.date)) &&
-          (choice.type !== 'recipe' || ('recipeId' in candidate && candidate.recipeId === choice.recipeId)),
+          (!('recipeId' in choice) || ('recipeId' in candidate && candidate.recipeId === choice.recipeId)),
       );
       if (!option) fail(409, 'option_unavailable');
       await applyUseUp(client, householdId, slot, option);

@@ -114,7 +114,11 @@ async function neededLines(db: Db, householdId: number, monday: string): Promise
             ri.ingredient_id AS "ingredientId", i.name, i.aisle, ri.quantity, ri.unit, ri.original
      FROM meals m
      JOIN households h ON h.id = m.household_id
-     JOIN recipes r ON r.id = m.recipe_id
+     JOIN LATERAL (
+       SELECT m.recipe_id AS id, -1 AS position
+       UNION ALL SELECT s.recipe_id, s.position FROM meal_sides s WHERE s.meal_id = m.id
+     ) dish ON true
+     JOIN recipes r ON r.id = dish.id
      JOIN recipe_ingredients ri ON ri.recipe_id = r.id
      LEFT JOIN ingredients i ON i.id = ri.ingredient_id
      WHERE m.household_id = $1 AND m.date BETWEEN $2 AND $3
@@ -123,7 +127,7 @@ async function neededLines(db: Db, householdId: number, monday: string): Promise
          SELECT 1 FROM pantry_staples p
          WHERE p.household_id = m.household_id AND p.ingredient_id = ri.ingredient_id)
        AND NOT (COALESCE(ri.ingredient_id, 0) = ANY($4::bigint[]))
-     ORDER BY m.date, ri.position, ri.id`,
+     ORDER BY m.date, dish.position, ri.position, ri.id`,
     [householdId, monday, addDays(monday, 6), await onHandIngredientIds(db, householdId, monday)],
   );
   return buildGroceryLines(rows);

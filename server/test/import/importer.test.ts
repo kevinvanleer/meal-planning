@@ -53,6 +53,8 @@ test('enrich combines rule-based parsing with model answers', async () => {
   );
   assert.deepEqual(recipe.tags[0], { kind: 'cuisine', value: 'mexican', confidence: 0.9 });
   assert.equal(recipe.completeMeal, true);
+  assert.deepEqual(recipe.provides, ['protein', 'veg']);
+  assert.equal(recipe.course, 'main');
   assert.deepEqual(recipe.mealTypes, ['lunch', 'dinner']);
   assert.equal(recipe.usedLlm, false);
 });
@@ -144,11 +146,27 @@ test('findRecipes keeps only reachable pages with a Recipe', async () => {
     5,
   );
   assert.deepEqual(found, [
-    { title: 'Sheet Pan Chicken Fajitas', url: 'https://example.com/fajitas', summary: 'Easy weeknight fajitas.' },
+    { title: 'Sheet Pan Chicken Fajitas', url: 'https://example.com/fajitas', summary: 'Easy weeknight fajitas.', course: 'main', provides: ['protein', 'veg'] },
   ]);
 });
 
 test('tasteToCuisines lowercases and dedupes', async () => {
   setModelCaller(fakeModel({ cuisines: ['Thai', 'thai', 'mexican'] }).caller);
   assert.deepEqual(await importer.tasteToCuisines('spicy noodles and tacos'), ['thai', 'mexican']);
+});
+
+test('course comes from the page category, else from the model', async () => {
+  const page = (category: string) =>
+    `<script type="application/ld+json">{"@type":"Recipe","name":"Beans","recipeCategory":"${category}","recipeIngredient":["1 lb green beans"]}</script>`;
+  setNetwork(
+    fakeNetwork({
+      'https://example.com/side': { body: page('Side Dish') },
+      'https://example.com/cake': { body: page('Dessert') },
+    }).network,
+  );
+  setModelCaller(fakeModel(answers(['green bean']), answers(['green bean'])).caller);
+  assert.equal((await importer.importFromUrl('https://example.com/side')).course, 'side');
+  assert.equal((await importer.importFromUrl('https://example.com/cake')).course, 'main');
+  setModelCaller(fakeModel({ ...answers(['green bean']), course: 'side' }).caller);
+  assert.equal((await importer.enrich({ ...raw, ingredientLines: ['1 lb green beans'] })).course, 'side');
 });

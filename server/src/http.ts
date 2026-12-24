@@ -4,7 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { weekdayIndex } from './dates.ts';
 import { ImportError } from './import/index.ts';
-import { MEAL_TYPES } from './import/types.ts';
+import { MEAL_TYPES, PROVIDES } from './import/types.ts';
 import type { MealType } from './import/types.ts';
 
 export type User = {
@@ -29,6 +29,10 @@ export const mealTypesSchema = z
   .min(1)
   .max(MEAL_TYPES.length)
   .transform((values) => MEAL_TYPES.filter((mealType) => values.includes(mealType)));
+export const providesSchema = z
+  .array(z.enum(PROVIDES))
+  .max(PROVIDES.length)
+  .transform((values) => PROVIDES.filter((component) => values.includes(component)));
 export const idSchema = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
 export function fail(status: ContentfulStatusCode, error: string, details: object = {}): never {

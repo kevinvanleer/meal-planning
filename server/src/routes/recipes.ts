@@ -4,10 +4,10 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
 import { syncGroceryLists } from '../grocery.ts';
-import { callImporter, fail, idSchema, mealTypesSchema, readBody, readParam } from '../http.ts';
+import { callImporter, fail, idSchema, mealTypesSchema, providesSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
-import { TAG_KINDS } from '../import/types.ts';
+import { COURSES, TAG_KINDS } from '../import/types.ts';
 import type { HouseholdProfile, Importer, MealType, ParsedRecipe } from '../import/types.ts';
 import { updateRecipeNutrition } from '../nutrition/index.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
@@ -20,7 +20,8 @@ const TRACKING_PARAMETER = /^(utm_.*|fbclid|gclid)$/;
 const UNIQUE_VIOLATION = '23505';
 const MEAL_TYPES_BEFORE_ENRICHMENT: MealType[] = ['dinner'];
 
-type CachedRecipe = Omit<ParsedRecipe, 'mealTypes'> & { mealTypes?: MealType[] };
+type CachedRecipe = Omit<ParsedRecipe, 'mealTypes' | 'course' | 'provides'> &
+  Partial<Pick<ParsedRecipe, 'mealTypes' | 'course' | 'provides'>>;
 
 const recipeName = z.string().trim().min(1).max(200);
 const tagSchema = z.object({
@@ -32,6 +33,7 @@ const recipeCreate = z.object({
   servings: z.number().int().min(1).max(100),
   instructions: z.string().max(50_000).default(''),
   ingredientLines: z.array(z.string().trim().min(1).max(500)).min(1).max(100),
+  course: z.enum(COURSES).optional(),
 });
 const recipePatch = z.object({
   name: recipeName.optional(),
@@ -40,12 +42,17 @@ const recipePatch = z.object({
   completeMeal: z.boolean().optional(),
   shared: z.boolean().optional(),
   mealTypes: mealTypesSchema.optional(),
+  course: z.enum(COURSES).optional(),
+  provides: providesSchema.optional(),
   verifyTag: tagSchema.optional(),
   removeTag: tagSchema.optional(),
   householdOk: z.boolean().optional(),
 });
 const importUrl = z.object({ url: z.url({ protocol: /^https?$/ }).max(2000) });
-const generateRequest = z.object({ request: z.string().trim().min(1).max(500) });
+const generateRequest = z.object({
+  request: z.string().trim().min(1).max(500),
+  course: z.enum(COURSES).optional(),
+});
 const suggestionRequest = z.object({ count: z.number().int().min(1).max(10).default(5) });
 
 export function normalizeUrl(input: string): string {
@@ -75,8 +82,13 @@ async function importRecipe(
     source.cacheKey,
   ]);
   const hit = cached.rows[0]?.payload;
-  const parsed = hit
-    ? { mealTypes: MEAL_TYPES_BEFORE_ENRICHMENT, ...hit }
+  const parsed: ParsedRecipe = hit
+    ? {
+        mealTypes: MEAL_TYPES_BEFORE_ENRICHMENT,
+        course: 'main',
+        provides: hit.completeMeal ? ['veg'] : [],
+        ...hit,
+      }
     : await callImporter(source.load);
   const recipeId = await tx(async (client) => {
     await lockHousehold(client, householdId);
@@ -85,7 +97,10 @@ async function importRecipe(
       source.cacheKey,
       JSON.stringify(parsed),
     ]);
-    return saveRecipe(client, householdId, parsed, { shared: source.kind === 'url' });
+    return saveRecipe(client, householdId, parsed, {
+      shared: source.kind === 'url',
+      providesChecked: !hit || hit.provides !== undefined,
+    });
   });
   return presentSaved(householdId, recipeId);
 }
@@ -102,6 +117,7 @@ async function loadProfile(householdId: number): Promise<HouseholdProfile> {
     tasteText: household.tasteText,
     excludeNames: recipes.map((recipe) => recipe.name),
     defaultServings: household.defaultServings,
+    mealComponents: household.mealComponents,
   };
 }
 
@@ -161,14 +177,14 @@ export function recipeRoutes(importer: Importer) {
   });
 
   app.post('/recipes/generate', async (c) => {
-    const { request } = await readBody(c, generateRequest);
+    const { request, course } = await readBody(c, generateRequest);
     const householdId = c.get('householdId');
     const profile = await loadProfile(householdId);
     await reserveImport(householdId, 'generated');
-    const written = await callImporter(() => importer.generateRecipe(request, profile));
+    const written = await callImporter(() => importer.generateRecipe(request, profile, course));
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
-      const recipe = { ...written, sourceUrl: null };
+      const recipe = { ...written, sourceUrl: null, course: course ?? written.course };
       return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
     return c.json(await presentSaved(householdId, recipeId), 201);
@@ -182,9 +198,14 @@ export function recipeRoutes(importer: Importer) {
       const { rowCount } = await client
         .query(
           `UPDATE recipes SET name = COALESCE($3, name), active = COALESCE($4, active),
-             complete_meal = COALESCE($5, complete_meal),
+             provides = COALESCE($11, CASE
+               WHEN $5 THEN array_append(array_remove(provides, 'veg'), 'veg')
+               WHEN NOT $5 THEN array_remove(provides, 'veg')
+               ELSE provides END),
+             provides_checked_at = CASE WHEN $11::text[] IS NULL THEN provides_checked_at ELSE now() END,
              rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END,
-             shared = COALESCE($8, shared), meal_types = COALESCE($9, meal_types)
+             shared = COALESCE($8, shared), meal_types = COALESCE($9, meal_types),
+             course = COALESCE($10, course)
            WHERE id = $1 AND household_id = $2`,
           [
             id,
@@ -196,6 +217,8 @@ export function recipeRoutes(importer: Importer) {
             rating,
             body.shared,
             body.mealTypes,
+            body.course,
+            body.provides,
           ],
         )
         .catch((error: { code?: string }) => {
@@ -244,8 +267,13 @@ export function recipeRoutes(importer: Importer) {
         `DELETE FROM meals WHERE recipe_id = $1 AND household_id = $2 AND status <> 'made' RETURNING date`,
         [id, householdId],
       );
+      await client.query('DELETE FROM meal_sides s USING meals m WHERE m.id = s.meal_id AND m.recipe_id = $1', [id]);
+      const servedAsSide = await client.query<{ date: string }>(
+        'SELECT m.date FROM meals m JOIN meal_sides s ON s.meal_id = m.id WHERE s.recipe_id = $1',
+        [id],
+      );
       await client.query('DELETE FROM recipes WHERE id = $1 AND household_id = $2', [id, householdId]);
-      const mealDates = removedMeals.rows.map((meal) => meal.date);
+      const mealDates = [...removedMeals.rows, ...servedAsSide.rows].map((meal) => meal.date);
       await syncGroceryLists(client, householdId, mealDates);
     });
     return c.body(null, 204);

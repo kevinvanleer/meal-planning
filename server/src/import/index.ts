@@ -1,3 +1,5 @@
+import { classify } from './classify.ts';
+import { classifyCourse } from './course.ts';
 import { enrich } from './enrich.ts';
 import { ImportError } from './errors.ts';
 import { extractRecipe } from './extract.ts';
@@ -16,7 +18,10 @@ export const importer: Importer = {
   async importFromUrl(input) {
     const { url, html } = await fetchPage(input);
     const found = extractJsonLd(html);
-    if (found) return enrich({ ...found.raw, sourceUrl: url });
+    if (found) {
+      const course = classifyCourse(found.categories, found.keywords);
+      return enrich({ ...found.raw, sourceUrl: url, ...(course && course !== 'other' ? { course } : {}) });
+    }
     const raw = await extractRecipe({ text: htmlToText(html) }, url);
     return { ...(await enrich(raw)), usedLlm: true };
   },
@@ -32,4 +37,5 @@ export const importer: Importer = {
   findRecipes,
   tasteToCuisines,
   generateRecipe,
+  classify,
 };

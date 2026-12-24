@@ -49,6 +49,8 @@ export async function listSharedWith(
         active: true,
         completeMeal: safe.completeMeal,
         mealTypes: safe.mealTypes,
+        course: safe.course,
+        provides: safe.provides,
         shared: true,
         generated: safe.generated,
         lastCooked: null,
@@ -74,8 +76,8 @@ export async function listSharedWith(
 export async function copyRecipe(db: Db, householdId: number, source: { id: number; name: string }): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
     `INSERT INTO recipes
-       (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared, generated, meal_types, nutrition)
-     SELECT $1, $3, source_url, servings, instructions, prep_steps, tips, complete_meal, true, generated, meal_types, nutrition
+       (household_id, name, source_url, servings, instructions, prep_steps, tips, provides, shared, generated, meal_types, course, provides_checked_at, nutrition)
+     SELECT $1, $3, source_url, servings, instructions, prep_steps, tips, provides, true, generated, meal_types, course, provides_checked_at, nutrition
      FROM recipes WHERE id = $2
      RETURNING id`,
     [householdId, source.id, await availableName(db, householdId, source.name)],

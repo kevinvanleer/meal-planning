@@ -16,12 +16,14 @@ const planned = (date: string, recipeId: number | null, mealType: UseUpMeal['mea
   date,
   mealType,
   recipeId,
+  sideRecipeIds: [],
   status: 'planned',
 });
 const deferred = (mealType: UseUpMeal['mealType'] = 'dinner'): UseUpMeal => ({
   date: '2027-01-08',
   mealType,
   recipeId: 1,
+  sideRecipeIds: [],
   status: 'deferred',
 });
 
@@ -111,5 +113,41 @@ describe('rankUseUpOptions', () => {
       result.options.map((option) => [option.type, 'date' in option ? option.date : null]),
       [['move', '2027-01-10'], ['carry_over', null], ['replace', '2027-01-09']],
     );
+  });
+
+  it('counts the sides of skipped, remaining and moved meals', () => {
+    const greens = recipe(7, { course: 'side', ingredients: [perishable(6)] });
+    const slaw = recipe(8, { course: 'side', ingredients: [perishable(2)] });
+    const recipes = [DEFERRED, LIGHT, HEAVY, greens, slaw];
+    const skipped = { ...deferred(), sideRecipeIds: [7] };
+    const orphans = (weekMeals: UseUpMeal[]) =>
+      rankUseUpOptions(input({ weekMeals, recipes })).orphans.map((item) => item.ingredientId);
+    assert.deepEqual(orphans([skipped, planned('2027-01-09', 2)]), [1, 2, 6]);
+    assert.deepEqual(orphans([skipped, { ...planned('2027-01-09', 2), sideRecipeIds: [8] }]), [1, 6]);
+    const { options } = rankUseUpOptions(input({ weekMeals: [skipped, planned('2027-01-09', 2)], recipes }));
+    assert.deepEqual(options.find((option) => option.type === 'move')?.orphans, []);
+  });
+
+  it('proposes a side for the next planned meal, never as a main', () => {
+    const slaw = recipe(8, { course: 'side', ingredients: [perishable(1), ingredient(40)] });
+    const proposed = (next: Partial<UseUpMeal>) =>
+      rankUseUpOptions(
+        input({
+          weekMeals: [deferred(), { ...planned('2027-01-09', 2), ...next }],
+          recipes: [DEFERRED, LIGHT, slaw],
+          suggestibleRecipeIds: [8],
+        }),
+      ).options.filter((option) => option.type === 'recipe' || option.type === 'side');
+    assert.deepEqual(proposed({}), [
+      {
+        type: 'side',
+        date: '2027-01-09',
+        recipeId: 8,
+        orphans: [{ ingredientId: 2, name: 'ingredient 2' }],
+        extraIngredients: ['ingredient 40'],
+      },
+    ]);
+    assert.deepEqual(proposed({ sideRecipeIds: [8] }), []);
+    assert.deepEqual(proposed({ mealType: 'lunch' }), []);
   });
 });

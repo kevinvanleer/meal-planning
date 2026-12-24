@@ -50,7 +50,7 @@ function hangingOn(slow: string, network: Network): Network {
   return { ...network, request: (url, address, signal) => (url.href.endsWith(slow) ? never : network.request(url, address, signal)) };
 }
 
-test('two minimal-thinking lite searches are merged up to count', async () => {
+test('two low-thinking lite searches are merged up to count', async () => {
   setNetwork(fakeNetwork(pages('a', 'b', 'c', 'd')).network);
   const model = replies(['a', 'b'], ['b', 'c', 'd']);
   setModelCaller(model.caller);
@@ -59,15 +59,18 @@ test('two minimal-thinking lite searches are merged up to count', async () => {
   assert.equal(model.requests.length, 2);
   for (const request of model.requests) {
     assert.equal(request.tier, 'lite');
-    assert.equal(request.thinking, 'minimal');
+    assert.equal(request.thinking, 'low');
+    assert.match(request.prompt, /No desserts, drinks, sauces/);
     assert.equal(request.search, true);
   }
-  assert.notEqual(model.requests[0]!.prompt, model.requests[1]!.prompt);
+  assert.match(model.requests[0]!.prompt, /find 8 different recipe pages, each a single main dish/);
+  assert.match(model.requests[1]!.prompt, /find 8 different recipe pages, each a single side dish/);
+  assert.match(model.requests[1]!.prompt, /mixing vegetable sides with starch sides/);
 });
 
 test('generation config', () => {
-  const config = generationConfig({ tier: 'lite', prompt: '', search: true, thinking: 'minimal' });
-  assert.deepEqual(config.thinkingConfig, { thinkingLevel: ThinkingLevel.MINIMAL });
+  const config = generationConfig({ tier: 'lite', prompt: '', search: true, thinking: 'low' });
+  assert.deepEqual(config.thinkingConfig, { thinkingLevel: ThinkingLevel.LOW });
   assert.deepEqual(config.tools, [{ googleSearch: {} }]);
   assert.equal(generationConfig({ tier: 'flash', prompt: '' }).thinkingConfig, undefined);
 });
@@ -157,4 +160,72 @@ test('an outside signal aborts a fetch', async () => {
   const pending = fetchPage('https://example.com/slow', { signal: stop.signal });
   stop.abort();
   await assert.rejects(pending, { code: 'fetch_failed' });
+});
+
+function tagged(cases: [string, object][]) {
+  return Object.fromEntries(
+    cases.map(([name, extra]) => [
+      `https://example.com/${name}`,
+      {
+        body: `<script type="application/ld+json">${JSON.stringify({ '@type': 'Recipe', name, recipeIngredient: ['1 egg'], ...extra })}</script>`,
+      },
+    ]),
+  );
+}
+
+test('courses come from the page, then from the search, and other dishes are dropped', async () => {
+  const cases: [string, object, string | null][] = [
+    ['mash', { recipeCategory: 'Side Dish' }, 'side'],
+    ['beans', { keywords: 'green beans, side dish' }, 'side'],
+    ['cake', { recipeCategory: ['Dessert'] }, null],
+    ['aioli', { recipeCategory: 'Sauces, Condiments' }, null],
+    ['rolls', { recipeCategory: 'Bread' }, null],
+    ['punch', { recipeCategory: 'Holiday', keywords: ['drink recipes'] }, null],
+    ['roast', { recipeCategory: ['Side Dish', 'Main Course'] }, 'main'],
+    ['pasta', { recipeCategory: 'Dinner', keywords: 'sauce' }, 'main'],
+    ['stew', { recipeCategory: 'Entrée' }, 'main'],
+    ['curry', { keywords: 'soy sauce, peanut sauce, naan bread' }, 'main'],
+    ['chili', { keywords: 'side dish, easy dinner' }, 'main'],
+  ];
+  setNetwork(fakeNetwork(tagged(cases.map(([name, extra]) => [name, extra]))).network);
+  setModelCaller(replies(cases.map(([name]) => name), []).caller);
+  const found = await findRecipes(profile, 10);
+  assert.deepEqual(
+    Object.fromEntries(found.map((item) => [item.title, item.course])),
+    Object.fromEntries(cases.filter(([, , course]) => course).map(([name, , course]) => [name, course])),
+  );
+  assert.match(logs[0]!, / dropped=4 .*mains=5 sides=2 /);
+});
+
+test('about a third of the suggestions are sides', async () => {
+  setNetwork(fakeNetwork(pages('a', 'b', 'c', 'd', 'e', 'x', 'y', 'z')).network);
+  setModelCaller(replies(['a', 'b', 'c', 'd', 'e'], ['x', 'y', 'z']).caller);
+  assert.deepEqual(
+    (await findRecipes(profile, 6)).map((item) => item.course),
+    ['main', 'main', 'main', 'main', 'side', 'side'],
+  );
+});
+
+test('a short course is filled by the other', async () => {
+  setNetwork(fakeNetwork(pages('a', 'b', 'c', 'd', 'e')).network);
+  setModelCaller(replies(['a', 'b', 'c', 'd', 'e'], 'fail').caller);
+  assert.equal((await findRecipes(profile, 5)).length, 5);
+});
+
+test('a household without carbs gets low-carb mains and vegetable sides only', async () => {
+  setNetwork(fakeNetwork({}).network);
+  const model = replies([], []);
+  setModelCaller(model.caller);
+  await findRecipes({ ...profile, mealComponents: ['protein', 'veg'] }, 3);
+  assert.match(model.requests[0]!.prompt, /Prefer dishes that are low in carbohydrates/);
+  assert.match(model.requests[1]!.prompt, /vegetable side dish to serve with a dinner main \(not starchy\)/);
+  assert.doesNotMatch(model.requests[1]!.prompt, /potatoes/);
+});
+
+test('a protein-only household gets no sides search', async () => {
+  setNetwork(fakeNetwork({}).network);
+  const model = replies([]);
+  setModelCaller(model.caller);
+  await findRecipes({ ...profile, mealComponents: ['protein'] }, 6);
+  assert.equal(model.requests.length, 1);
 });

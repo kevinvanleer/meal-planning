@@ -9,7 +9,7 @@ export type ModelRequest = {
   jsonSchema?: unknown;
   file?: { data: string; mimeType: string };
   search?: boolean;
-  thinking?: 'minimal';
+  thinking?: 'low';
   signal?: AbortSignal;
 };
 
@@ -24,7 +24,7 @@ export function generationConfig({ jsonSchema, search, thinking, signal }: Model
     abortSignal: signal ?? AbortSignal.timeout(90_000),
     ...(jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: jsonSchema } : {}),
     ...(search ? { tools: [{ googleSearch: {} }] } : {}),
-    ...(thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
+    ...(thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
   };
 }
 

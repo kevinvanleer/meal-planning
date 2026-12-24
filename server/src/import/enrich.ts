@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ImportError } from './errors.ts';
 import { parseIngredient } from './ingredient.ts';
 import { askStructured } from './model.ts';
-import { AISLES, ALLERGENS, MEAL_TYPES } from './types.ts';
+import { AISLES, ALLERGENS, COURSES, MEAL_TYPES, PROVIDES } from './types.ts';
 import type { Allergen, ParsedRecipe, RawRecipe, RecipeTag } from './types.ts';
 
 const METHODS = ['crockpot', 'grill', 'oven', 'stovetop', 'sheet_pan', 'instant_pot', 'no_cook'] as const;
@@ -31,6 +31,8 @@ export const answerFields = {
   diet: z.array(answer(z.enum(['vegetarian', 'vegan']))),
   completeMeal: answer(z.boolean()),
   mealTypes: z.array(z.enum(MEAL_TYPES)).min(1),
+  course: z.enum(COURSES),
+  provides: z.array(z.enum(PROVIDES)),
 };
 
 export type Answers = z.infer<z.ZodObject<typeof answerFields>>;
@@ -48,6 +50,9 @@ function answersSchema(lineCount: number) {
   });
 }
 
+export const PROVIDES_INSTRUCTION =
+  '- provides: a plain list out of "protein", "carb" and "veg", only those the dish supplies a meaningful serving of (a steak, rice and broccoli bowl has all three; grilled chicken breast is protein; mashed potatoes are carb; garlic green beans are veg; chicken fajitas with peppers and onions are protein and veg, plus carb if tortillas are in the recipe). Aromatics, seasonings and garnish never count as veg.';
+
 export const ANSWER_INSTRUCTIONS = [
   'For every ingredient line, in order, with `line` equal to its zero-based position:',
   '- name: the canonical grocery item, lowercase, singular, generic, no brand, no preparation words ("boneless skinless chicken breast, diced" is "chicken breast"). Keep dietary qualifiers such as "gluten-free" or "dairy-free".',
@@ -61,8 +66,10 @@ export const ANSWER_INSTRUCTIONS = [
   '- method: the main cooking method.',
   '- effort: "1" (trivial) to "5" (involved).',
   '- diet: only the diet tags that hold, possibly none.',
-  '- completeMeal: true if the dish already includes a vegetable component.',
+  '- completeMeal: true if the dish includes a vegetable component (true for roasted green beans, false for plain rice or garlic bread).',
+  '- course: a plain value, "side" if the dish is served alongside a main dish, otherwise "main".',
   '- mealTypes: a plain list, without a confidence, of every meal the dish suits out of breakfast, lunch and dinner. At least one.',
+  PROVIDES_INSTRUCTION,
 ];
 
 function prompt(raw: RawRecipe): string {
@@ -119,6 +126,8 @@ export function assemble(raw: RawRecipe, answers: Answers): ParsedRecipe {
     tips: raw.tips,
     completeMeal: answers.completeMeal.value,
     mealTypes: MEAL_TYPES.filter((mealType) => answers.mealTypes.includes(mealType)),
+    course: raw.course ?? answers.course,
+    provides: PROVIDES.filter((part) => answers.provides.includes(part)),
     ingredients,
     tags: [
       ...answers.cuisine.map((item) => tag('cuisine', item)),

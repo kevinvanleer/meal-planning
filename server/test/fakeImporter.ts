@@ -1,5 +1,14 @@
 import { ImportError } from '../src/import/index.ts';
-import type { HouseholdProfile, Importer, ParsedIngredient, ParsedRecipe, RawRecipe } from '../src/import/types.ts';
+import { PROVIDES } from '../src/import/types.ts';
+import type {
+  Course,
+  HouseholdProfile,
+  Importer,
+  ParsedIngredient,
+  ParsedRecipe,
+  Provides,
+  RawRecipe,
+} from '../src/import/types.ts';
 
 const PERISHABLE = new Set(['spinach', 'salmon', 'chicken']);
 
@@ -17,11 +26,18 @@ function parseLine(original: string): ParsedIngredient {
   };
 }
 
+function classify(raw: { name: string; course?: Course }): { course: Course; provides: Provides[] } {
+  const course = raw.course ?? (raw.name.includes('Side') ? 'side' : 'main');
+  const named = PROVIDES.filter((component) => raw.name.toLowerCase().includes(component));
+  return { course, provides: named.length > 0 ? named : [...PROVIDES] };
+}
+
 function parse(raw: RawRecipe): ParsedRecipe {
   const { ingredientLines, ...recipe } = raw;
   return {
     ...recipe,
-    completeMeal: true,
+    ...classify(raw),
+    completeMeal: classify(raw).provides.includes('veg'),
     mealTypes: raw.name.includes('Oatmeal') ? ['breakfast'] : ['dinner'],
     ingredients: ingredientLines.map(parseLine),
     tags: [{ kind: 'cuisine', value: 'mexican', confidence: 0.6 }],
@@ -66,13 +82,18 @@ export const fakeImporter: Importer = {
       title: `Idea ${index}`,
       url: `https://example.com/${index}`,
       summary: 'Tasty',
+      course: index === 1 ? ('side' as const) : ('main' as const),
+      provides: ['protein' as const],
     }));
   },
-  async generateRecipe(request, profile) {
+  async generateRecipe(request, profile, course) {
     calls.profiles.push(profile);
     if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
     if (request.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
-    return { ...parse(imported), name: 'Generated Tacos', sourceUrl: null, servings: profile.defaultServings ?? 3 };
+    return { ...parse(imported), name: 'Generated Tacos', course: course ?? 'main', sourceUrl: null, servings: profile.defaultServings ?? 3 };
+  },
+  async classify(recipes) {
+    return recipes.map((recipe) => ({ ...classify(recipe), mealTypes: ['dinner' as const] }));
   },
   async tasteToCuisines() {
     return ['Thai', 'mexican'];

@@ -28,6 +28,12 @@ export type Allergen = (typeof ALLERGENS)[number];
 export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner'] as const;
 export type MealType = (typeof MEAL_TYPES)[number];
 
+export const COURSES = ['main', 'side'] as const;
+export type Course = (typeof COURSES)[number];
+
+export const PROVIDES = ['protein', 'carb', 'veg'] as const;
+export type Provides = (typeof PROVIDES)[number];
+
 export const TAG_KINDS = ['cuisine', 'protein', 'method', 'effort', 'diet', 'allergen'] as const;
 export type TagKind = (typeof TAG_KINDS)[number];
 
@@ -53,6 +59,8 @@ export type ParsedRecipe = {
   tips: string[];
   completeMeal: boolean;
   mealTypes: MealType[];
+  course: Course;
+  provides: Provides[];
   ingredients: ParsedIngredient[];
   tags: RecipeTag[];
   usedLlm: boolean;
@@ -66,9 +74,14 @@ export type RawRecipe = {
   prepSteps: string[];
   tips: string[];
   ingredientLines: string[];
+  course?: Course;
 };
 
-export type Candidate = { title: string; url: string; summary: string };
+export type Candidate = { title: string; url: string; summary: string; course: Course; provides: Provides[] };
+
+export type ClassifyInput = { name: string; ingredients: string[] };
+
+export type Classification = { course: Course; provides: Provides[]; mealTypes: MealType[] };
 
 export type HouseholdProfile = {
   cuisines: string[];
@@ -76,6 +89,7 @@ export type HouseholdProfile = {
   tasteText: string | null;
   excludeNames: string[];
   defaultServings?: number;
+  mealComponents?: Provides[];
 };
 
 export type Importer = {
@@ -84,5 +98,6 @@ export type Importer = {
   enrich(raw: RawRecipe): Promise<ParsedRecipe>;
   findRecipes(profile: HouseholdProfile, count: number): Promise<Candidate[]>;
   tasteToCuisines(text: string): Promise<string[]>;
-  generateRecipe(request: string, profile: HouseholdProfile): Promise<ParsedRecipe>;
+  generateRecipe(request: string, profile: HouseholdProfile, course?: Course): Promise<ParsedRecipe>;
+  classify(recipes: ClassifyInput[]): Promise<Classification[]>;
 };

@@ -1,5 +1,6 @@
 import type { Db } from './db.ts';
-import type { MealType, ParsedIngredient, ParsedRecipe } from './import/types.ts';
+import { PROVIDES } from './import/types.ts';
+import type { Course, MealType, ParsedIngredient, ParsedRecipe, Provides } from './import/types.ts';
 import type { Nutrition } from './nutrition/compute.ts';
 import type { PlanningRecipe } from './planner.ts';
 
@@ -12,6 +13,8 @@ export type RecipeSummary = {
   active: boolean;
   completeMeal: boolean;
   mealTypes: MealType[];
+  course: Course;
+  provides: Provides[];
   shared: boolean;
   generated: boolean;
   lastCooked: string | null;
@@ -38,9 +41,10 @@ export type RecipeDetail = RecipeSummary & {
 
 const SUMMARY_COLUMNS = `
   r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated,
-  r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes", r.nutrition,
+  r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes", r.course, r.provides, r.nutrition,
   (SELECT max(m.date) FROM meals m
-    WHERE m.recipe_id = r.id
+    WHERE (m.recipe_id = r.id OR EXISTS (
+        SELECT 1 FROM meal_sides s WHERE s.meal_id = m.id AND s.recipe_id = r.id))
       AND (m.status = 'made' OR (m.status = 'planned' AND m.date < CURRENT_DATE))) AS "lastCooked",
   COALESCE((SELECT json_agg(json_build_object(
       'kind', t.kind, 'value', t.value, 'confidence', t.confidence, 'verified', t.verified)
@@ -102,6 +106,14 @@ export async function ownsRecipe(db: Db, householdId: number, id: number): Promi
   return rowCount === 1;
 }
 
+export async function ownsSide(db: Db, householdId: number, id: number): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM recipes WHERE household_id = $1 AND id = $2 AND course = 'side'`,
+    [householdId, id],
+  );
+  return rowCount === 1;
+}
+
 const MAX_NAME_LENGTH = 200;
 const MAX_SERVINGS = 1000;
 
@@ -144,11 +156,12 @@ export async function saveRecipe(
   db: Db,
   householdId: number,
   parsed: ParsedRecipe,
-  { shared = false, generated = false } = {},
+  { shared = false, generated = false, providesChecked = true } = {},
 ): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared, generated, meal_types)
-     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10, $11
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, provides, shared, generated, meal_types, course, provides_checked_at)
+     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10, $11, $12,
+            CASE WHEN $13::boolean THEN now() END
      FROM households h WHERE h.id = $1
      RETURNING id`,
     [
@@ -159,10 +172,12 @@ export async function saveRecipe(
       parsed.instructions,
       JSON.stringify(parsed.prepSteps),
       JSON.stringify(parsed.tips),
-      parsed.completeMeal,
+      PROVIDES.filter((component) => parsed.provides.includes(component)),
       shared,
       generated,
       parsed.mealTypes,
+      parsed.course,
+      providesChecked,
     ],
   );
   const recipeId = rows[0]!.id;

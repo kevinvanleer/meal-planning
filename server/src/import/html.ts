@@ -137,7 +137,22 @@ function parseJson(text: string): unknown {
   }
 }
 
-export function extractJsonLd(html: string): { raw: Omit<RawRecipe, 'sourceUrl'>; description: string } | null {
+type JsonLdRecipe = {
+  raw: Omit<RawRecipe, 'sourceUrl'>;
+  description: string;
+  categories: string[];
+  keywords: string[];
+};
+
+function labels(value: unknown): string[] {
+  return [value]
+    .flat()
+    .flatMap((entry) => clean(entry).split(','))
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function extractJsonLd(html: string): JsonLdRecipe | null {
   for (const { name: tag, attributes, body } of opaqueBlocks(html)) {
     if (tag !== 'script' || body === null || !/\btype\s*=\s*["']?application\/ld\+json/i.test(attributes)) continue;
     const node = findRecipeNode(parseJson(body));
@@ -155,6 +170,8 @@ export function extractJsonLd(html: string): { raw: Omit<RawRecipe, 'sourceUrl'>
         ingredientLines,
       },
       description: clean(node.description),
+      categories: labels(node.recipeCategory),
+      keywords: labels(node.keywords),
     };
   }
   return null;

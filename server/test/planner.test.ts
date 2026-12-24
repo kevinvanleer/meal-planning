@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isSafeFor, pickRecipe, planWeek, weigh } from '../src/planner.ts';
-import type { MealType } from '../src/import/types.ts';
+import { isSafeFor, pickRecipe, pickSides, planWeek, weigh } from '../src/planner.ts';
+import type { MealType, Provides } from '../src/import/types.ts';
 import type { PlannerContext, PlanningRecipe, TemplateSlot } from '../src/planner.ts';
 import { ingredient, recipe, tag } from './factories.ts';
 
@@ -16,6 +16,7 @@ function context(recipes: PlanningRecipe[], overrides: Partial<PlannerContext> =
     members: [],
     previousWeekRecipeIds: [],
     onHandIngredientIds: [],
+    mealComponents: ['protein', 'carb', 'veg'],
     rng: () => 0.5,
     ...overrides,
   };
@@ -81,7 +82,7 @@ describe('planWeek', () => {
         existing: [],
       });
       assert.equal(slots[4]!.recipeId, 2);
-      assert.deepEqual(slots[5], { date: '2027-01-09', mealType: 'dinner', recipeId: null, offReason: 'Date night' });
+      assert.deepEqual(slots[5], { date: '2027-01-09', mealType: 'dinner', recipeId: null, sideRecipeIds: [], offReason: 'Date night' });
       assert.equal(slots[6]!.recipeId, 1);
     }
   });
@@ -166,10 +167,10 @@ describe('planWeek with several meals a day', () => {
         existing: [],
       });
       assert.deepEqual(slots.slice(0, 4), [
-        { date: MONDAY, mealType: 'breakfast', recipeId: null, offReason: 'Sleeping in' },
-        { date: MONDAY, mealType: 'dinner', recipeId: 9, offReason: null },
-        { date: '2027-01-05', mealType: 'breakfast', recipeId: 1, offReason: null },
-        { date: '2027-01-05', mealType: 'dinner', recipeId: null, offReason: 'Date night' },
+        { date: MONDAY, mealType: 'breakfast', recipeId: null, sideRecipeIds: [], offReason: 'Sleeping in' },
+        { date: MONDAY, mealType: 'dinner', recipeId: 9, sideRecipeIds: [], offReason: null },
+        { date: '2027-01-05', mealType: 'breakfast', recipeId: 1, sideRecipeIds: [], offReason: null },
+        { date: '2027-01-05', mealType: 'dinner', recipeId: null, sideRecipeIds: [], offReason: 'Date night' },
       ]);
       assert.equal(slots.length, 14);
     }
@@ -202,10 +203,113 @@ describe('planWeek with several meals a day', () => {
       });
       const ids = slots.map((slot) => slot.recipeId);
       assert.equal(slots.length, 19);
-      assert.deepEqual(slots[0], { date: MONDAY, mealType: 'breakfast', recipeId: ids[0], offReason: null });
+      assert.deepEqual(slots[0], { date: MONDAY, mealType: 'breakfast', recipeId: ids[0], sideRecipeIds: [], offReason: null });
       assert.ok(!ids.includes(1) && !ids.includes(5) && !ids.includes(4));
       assert.ok(ids.filter((id) => id === 2 || id === 3).length <= 1);
     }
+  });
+});
+
+describe('sides', () => {
+  const protein = recipe(1, { provides: ['protein'] });
+  const side = (id: number, provides: Provides[], overrides: Partial<PlanningRecipe> = {}) =>
+    recipe(id, { course: 'side', provides, ...overrides });
+  const pick = (pool: PlanningRecipe[], overrides: Partial<PlannerContext> = {}, keptSides: PlanningRecipe[] = []) =>
+    pickSides(context(pool, overrides), { date: MONDAY, mealType: 'dinner', main: protein, keptSides }).map(({ id }) => id);
+  const plan = (pool: PlanningRecipe[], template = FREE_WEEK, overrides: Partial<PlannerContext> = {}) =>
+    planWeek(context(pool, overrides), { monday: MONDAY, mealTypes: ['dinner'], template: { dinner: template }, existing: [] });
+
+  it('leaves a balanced bowl alone and completes a protein-only main', () => {
+    const pool = [...recipes(6), recipe(7, { provides: ['protein'] }), side(8, ['carb']), side(9, ['veg'])];
+    for (const sample of RNG_SAMPLES) {
+      const slots = plan(pool, FREE_WEEK, { rng: () => sample });
+      assert.deepEqual(slots.map((slot) => slot.recipeId).sort(), [1, 2, 3, 4, 5, 6, 7]);
+      for (const { recipeId, sideRecipeIds } of slots) {
+        assert.deepEqual([...sideRecipeIds].sort(), recipeId === 7 ? [8, 9] : []);
+      }
+    }
+  });
+
+  it('prefers one side covering both gaps over two, whatever the ratings', () => {
+    const pool = [side(2, ['carb'], { rating: 5 }), side(3, ['veg'], { rating: 5 }), side(4, ['carb', 'veg'], { rating: 1 })];
+    for (const sample of RNG_SAMPLES) assert.deepEqual(pick(pool, { rng: () => sample }), [4]);
+  });
+
+  it('never adds a side that covers nothing missing, and stops when none helps', () => {
+    assert.deepEqual(pick([side(2, ['protein']), side(3, [])]), []);
+    assert.deepEqual(pick([side(2, ['carb']), side(3, ['carb'])]).length, 1);
+    assert.deepEqual(pick([]), []);
+  });
+
+  it('adds at most two sides, and none past the limit of four', () => {
+    const bare = recipe(1, { provides: [] });
+    const pool = [side(2, ['protein']), side(3, ['carb']), side(4, ['veg'])];
+    const picked = pickSides(context(pool), { date: MONDAY, mealType: 'dinner', main: bare, keptSides: [] });
+    assert.equal(picked.length, 2);
+    const kept = [11, 12, 13].map((id) => side(id, ['protein']));
+    assert.equal(pick(pool, {}, kept).length, 1);
+  });
+
+  it('counts kept sides toward coverage', () => {
+    const pool = [side(2, ['carb']), side(3, ['veg'])];
+    assert.deepEqual(pick(pool, {}, [side(4, ['carb'])]), [3]);
+    assert.deepEqual(pick(pool, {}, [side(4, ['carb', 'veg'])]), []);
+  });
+
+  it('leaves out a component the household does not want', () => {
+    const lowCarb = { mealComponents: ['protein', 'veg'] as Provides[] };
+    const pool = [side(2, ['carb'], { rating: 5 }), side(3, ['veg'])];
+    for (const sample of RNG_SAMPLES) assert.deepEqual(pick(pool, { ...lowCarb, rng: () => sample }), [3]);
+    assert.deepEqual(pick([side(2, ['carb'])], lowCarb), []);
+  });
+
+  it('picks mains with an unwanted component less often, but still picks them', () => {
+    const pasta = recipe(1, { provides: ['protein', 'carb', 'veg'] });
+    const salad = recipe(2, { provides: ['protein', 'veg'] });
+    const seeds = Array.from({ length: 60 }, (_, index) => index / 60);
+    const pastaPicks = (pool: PlanningRecipe[], mealComponents: Provides[]) =>
+      seeds.filter((seed) => {
+        const request = { date: MONDAY, mealType: 'dinner' as const, slot: { kind: 'free' as const }, weekRecipeIds: [] };
+        return pickRecipe(context(pool, { mealComponents, rng: () => seed }), request)?.id === 1;
+      }).length;
+    assert.equal(pastaPicks([pasta, salad], ['protein', 'carb', 'veg']), 30);
+    assert.equal(pastaPicks([pasta, salad], ['protein', 'veg']), 20);
+    assert.equal(pastaPicks([pasta], ['protein', 'veg']), 60);
+  });
+
+  it('picks the same side for the same seed, weighted by rating', () => {
+    const pool = [side(2, ['carb', 'veg'], { rating: 1 }), side(3, ['carb', 'veg'], { rating: 4 })];
+    const picks = RNG_SAMPLES.map((sample) => pick(pool, { rng: () => sample })[0]);
+    assert.deepEqual(picks, [2, 2, 3, 3, 3, 3]);
+  });
+
+  it('repeats a side across the week and completes a pegged main', () => {
+    const template = [...FREE_WEEK];
+    template[6] = { kind: 'recipe', recipeId: 1 };
+    const slots = plan([...recipes(7, { provides: ['protein', 'carb'] }), side(8, ['veg'])], template);
+    assert.deepEqual(slots.map((slot) => slot.sideRecipeIds), Array(7).fill([8]));
+    assert.equal(slots[6]!.recipeId, 1);
+  });
+
+  it('applies meal type, active and restrictions, honoring only a verified override', () => {
+    const members = [{ restrictions: ['gluten'], usuallyEats: true }];
+    const breaded = { ingredients: [ingredient(1, { allergens: ['gluten'], optional: true })] };
+    const pool = [
+      side(2, ['veg'], breaded),
+      side(3, ['veg'], { active: false }),
+      side(4, ['veg'], { mealTypes: ['breakfast'] }),
+      side(5, ['veg'], { ...breaded, tags: [tag('diet', 'household_ok')] }),
+    ];
+    assert.deepEqual(pick(pool, { members }), []);
+    const vouched = side(6, ['veg'], { ...breaded, tags: [tag('diet', 'household_ok', true)] });
+    assert.deepEqual(pick([...pool, vouched], { members }), [6]);
+  });
+
+  it('exempts sides from the crockpot and last-week rules', () => {
+    const slow = side(9, ['veg'], { tags: [tag('method', 'crockpot')] });
+    const crockpots = recipes(2, { provides: ['protein', 'carb'], tags: [tag('method', 'crockpot')] });
+    const slots = plan([...crockpots, slow], FREE_WEEK, { previousWeekRecipeIds: [9] });
+    assert.deepEqual(slots.map((slot) => slot.sideRecipeIds), [[9], [9]]);
   });
 });
 

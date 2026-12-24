@@ -9,8 +9,9 @@ import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
 import type { GroceryList } from '../src/grocery.ts';
 import { ImportError } from '../src/import/index.ts';
-import type { HouseholdProfile, Importer } from '../src/import/types.ts';
+import type { ClassifyInput, HouseholdProfile, Importer } from '../src/import/types.ts';
 import { migrate } from '../src/migrate.ts';
+import { classifyRecipes } from '../src/tools/classify-recipes.ts';
 import { seedPrototype } from '../src/tools/seed-prototype.ts';
 import type { PrototypeSeed } from '../src/tools/seed-prototype.ts';
 import { calls, fakeImporter } from './fakeImporter.ts';
@@ -414,6 +415,7 @@ describe('recipes and imports', () => {
       tasteText: 'spicy',
       excludeNames: [],
       defaultServings: 3,
+      mealComponents: ['protein', 'carb', 'veg'],
     });
   });
 });
@@ -520,6 +522,8 @@ describe('shared recipes', () => {
         active: true,
         completeMeal: true,
         mealTypes: ['dinner'],
+        course: 'main',
+        provides: ['protein', 'carb', 'veg'],
         shared: true,
         generated: false,
         lastCooked: null,
@@ -833,6 +837,256 @@ describe('several meals a day', () => {
     await ok(DAD, 'PUT', `/meals/${SUNDAY}?mealType=lunch`, { status: 'planned' });
     assert.deepEqual(await carried(), [['dinner', 'chicken'], ['dinner', 'salmon']]);
     assert.deepEqual((await groceryLabels(NEXT_MONDAY)).sort(), ['rice', 'spinach']);
+  });
+});
+
+describe('sides', () => {
+  const sidesPath = `/meals/${MONDAY}/sides`;
+  const addSide = (recipeId: number, date = MONDAY) => ok(DAD, 'POST', `/meals/${date}/sides`, { recipeId });
+  const sideNames = async (date = MONDAY) => {
+    const { days } = await ok(DAD, 'GET', `/weeks/${MONDAY}`);
+    return days.find((day: any) => day.date === date).meal.sides.map((side: any) => side.name);
+  };
+  const conflict = async (method: string, path: string, body?: unknown) => {
+    const response = await send(DAD, method, path, body);
+    return [response.status, ((await response.json()) as { error: string }).error];
+  };
+  const onHand = async () =>
+    (
+      await pool.query(
+        `SELECT i.name, o.used_at IS NOT NULL AS used FROM on_hand_items o
+         JOIN ingredients i ON i.id = o.ingredient_id ORDER BY 1`,
+      )
+    ).rows.map((row) => [row.name, row.used]);
+
+  it('stores course from imports, defaults old cached ones to main, and lets it be changed', async () => {
+    const saved = await ok(DAD, 'GET', `/recipes/${await addRecipe(DAD, 'Green Bean Side', ['1 lb beans'])}`);
+    assert.equal(saved.course, 'side');
+    assert.equal((await ok(DAD, 'PATCH', `/recipes/${saved.id}`, { course: 'main' })).course, 'main');
+    assert.equal(await status(DAD, 'PATCH', `/recipes/${saved.id}`, { course: 'dessert' }), 400);
+    const manual = { name: 'Corn', servings: 3, ingredientLines: ['1 lb corn'], course: 'side' };
+    assert.equal((await ok(DAD, 'POST', '/recipes', manual)).course, 'side');
+    await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' });
+    await pool.query("UPDATE import_cache SET payload = payload - 'course'");
+    assert.equal((await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' })).course, 'main');
+  });
+
+  it('carries course through sharing, suggestions and generation', async () => {
+    const id = await addRecipe(DAD, 'Slaw Side', ['1 cup cabbage']);
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { shared: true });
+    assert.equal((await ok(NEIGHBOR, 'GET', '/recipes/shared')).recipes[0].course, 'side');
+    assert.equal((await ok(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`)).course, 'side');
+    const { candidates } = await ok(DAD, 'POST', '/suggestions', { count: 2 });
+    assert.deepEqual(candidates.map((candidate: any) => candidate.course), ['main', 'side']);
+    assert.equal((await ok(DAD, 'POST', '/recipes/generate', { request: 'beans', course: 'side' })).course, 'side');
+    assert.equal(await status(DAD, 'POST', '/recipes/generate', { request: 'beans', course: 'soup' }), 400);
+  });
+
+  it('adds, replaces and removes sides in order, with nutrition and course', async () => {
+    const [stew, slaw, beans, rice] = [
+      await addRecipe(DAD, 'Stew', ['1 lb beef']),
+      await addRecipe(DAD, 'Slaw Side', ['1 cup cabbage']),
+      await addRecipe(DAD, 'Bean Side', ['1 lb beans']),
+      await addRecipe(DAD, 'Rice Side', ['1 cup rice']),
+    ];
+    await plan({ [MONDAY]: stew });
+    assert.deepEqual((await ok(DAD, 'GET', `/weeks/${MONDAY}`)).days[0].meal.sides, []);
+    await pool.query(`UPDATE recipes SET nutrition = '{"coverage":1}' WHERE id = $1`, [slaw]);
+    assert.equal((await send(DAD, 'POST', sidesPath, { recipeId: slaw })).status, 201);
+    const day = await addSide(beans);
+    assert.deepEqual(day.meal.sides, day.meals[0].sides);
+    assert.deepEqual(
+      day.meal.sides.map((side: any) => [side.name, side.course, side.nutrition?.coverage ?? null]),
+      [['Slaw Side', 'side', 1], ['Bean Side', 'side', null]],
+    );
+    await ok(DAD, 'PUT', `${sidesPath}/${slaw}`, { recipeId: rice });
+    assert.deepEqual(await sideNames(), ['Rice Side', 'Bean Side']);
+    assert.deepEqual((await ok(DAD, 'DELETE', `${sidesPath}/${rice}`)).meal.sides.map((side: any) => side.name), [
+      'Bean Side',
+    ]);
+  });
+
+  it('refuses sides that are unknown, mains, repeated, too many, or on a night without a main', async () => {
+    const stew = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    const sides: number[] = [];
+    for (let index = 0; index < 5; index += 1) sides.push(await addRecipe(DAD, `Side ${index}`, ['1 cup rice']));
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: sides[0] }), [404, 'not_found']);
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { offReason: 'Party' });
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: sides[0] }), [409, 'meal_has_no_main']);
+    await plan({ [MONDAY]: stew });
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: stew }), [404, 'side_not_found']);
+    assert.deepEqual(await conflict('DELETE', `${sidesPath}/${sides[0]}`), [404, 'side_not_found']);
+    for (const id of sides.slice(0, 4)) await addSide(id);
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: sides[0] }), [409, 'side_already_added']);
+    assert.deepEqual(await conflict('PUT', `${sidesPath}/${sides[0]}`, { recipeId: sides[1] }), [409, 'side_already_added']);
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: sides[4] }), [409, 'side_limit_reached']);
+  });
+
+  it("keeps other households' sides and meals out of reach", async () => {
+    const ours = await addRecipe(DAD, 'Our Side', ['1 cup rice']);
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef']) });
+    await addSide(ours);
+    const theirs = await addRecipe(NEIGHBOR, 'Their Side', ['1 cup rice']);
+    assert.deepEqual(await conflict('POST', sidesPath, { recipeId: theirs }), [404, 'side_not_found']);
+    assert.deepEqual(await conflict('PUT', `${sidesPath}/${ours}`, { recipeId: theirs }), [404, 'side_not_found']);
+    for (const method of ['PUT', 'DELETE']) {
+      assert.equal(await status(NEIGHBOR, method, `${sidesPath}/${ours}`, { recipeId: theirs }), 404);
+    }
+    await ok(NEIGHBOR, 'PUT', `/meals/${MONDAY}`, { recipeId: await addRecipe(NEIGHBOR, 'Soup', ['1 lb beef']) });
+    assert.equal(await status(NEIGHBOR, 'POST', sidesPath, { recipeId: ours }), 404);
+    assert.deepEqual(await sideNames(), ['Our Side']);
+  });
+
+  it('keeps sides when the main changes or the meal moves, and drops them on an off night', async () => {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef']) });
+    await addSide(await addRecipe(DAD, 'Rice Side', ['1 cup rice']));
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Soup', ['1 lb beef']) });
+    assert.deepEqual(await sideNames(), ['Rice Side']);
+    await ok(DAD, 'POST', '/meals/swap', { dateA: MONDAY, dateB: TUESDAY });
+    assert.deepEqual(await sideNames(TUESDAY), ['Rice Side']);
+    await ok(DAD, 'PUT', `/meals/${TUESDAY}`, { offReason: 'Party' });
+    assert.deepEqual(await sideNames(TUESDAY), []);
+    assert.deepEqual((await ok(DAD, 'GET', `/weeks/${MONDAY}/grocery`)).items, []);
+  });
+
+  it('completes a generated meal, and repick redoes its sides around one added by hand', async () => {
+    await addRecipe(DAD, 'Protein Chicken', ['1 lb chicken']);
+    const beans = await addRecipe(DAD, 'Veg Bean Side', ['1 lb beans']);
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/generate`);
+    const missing = async () => (await ok(DAD, 'GET', `/weeks/${MONDAY}`)).days[0].meal.missing;
+    assert.deepEqual([await sideNames(), await missing()], [['Veg Bean Side'], ['carb']]);
+    assert.deepEqual((await groceryLabels(MONDAY)).sort(), ['beans', 'chicken']);
+
+    await addSide(await addRecipe(DAD, 'Carb Rice Side', ['1 cup rice']));
+    assert.deepEqual(await missing(), []);
+    await ok(DAD, 'PATCH', `/recipes/${beans}`, { active: false });
+    await addRecipe(DAD, 'Veg Slaw Side', ['1 cup cabbage']);
+    await addRecipe(DAD, 'Carb Potato Side', ['1 lb potatoes']);
+    const pork = await addRecipe(DAD, 'Protein Pork', ['1 lb pork']);
+    assert.equal((await ok(DAD, 'POST', `/meals/${MONDAY}/repick`)).meal.recipe.id, pork);
+    assert.deepEqual(await sideNames(), ['Carb Rice Side', 'Veg Slaw Side']);
+    assert.deepEqual((await ok(DAD, 'GET', `/weeks/${MONDAY}/grocery`)).items.map((item: any) => item.label), [
+      'cabbage',
+      'pork',
+      'rice',
+    ]);
+  });
+
+  it('reports what a meal is missing, with nothing for an off night', async () => {
+    await addRecipe(DAD, 'Protein Chicken', ['1 lb chicken']);
+    await ok(DAD, 'PUT', `/meals/${TUESDAY}`, { offReason: 'Party' });
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/generate`);
+    const { days } = await ok(DAD, 'GET', `/weeks/${MONDAY}`);
+    assert.deepEqual([days[0].meal.sides, days[0].meal.missing], [[], ['carb', 'veg']]);
+    assert.deepEqual(days[1].meal.missing, []);
+  });
+
+  it('composes meals the way the household chose, without blocking choices by hand', async () => {
+    assert.deepEqual((await ok(DAD, 'GET', '/me')).household.mealComponents, ['protein', 'carb', 'veg']);
+    const patched = await ok(DAD, 'PATCH', '/household', { mealComponents: ['veg', 'protein'] });
+    assert.deepEqual(patched.mealComponents, ['protein', 'veg']);
+    for (const mealComponents of [[], ['fat']]) {
+      assert.equal(await status(DAD, 'PATCH', '/household', { mealComponents }), 400);
+    }
+    assert.deepEqual((await ok(DAD, 'PATCH', '/household', { name: 'Low carb' })).mealComponents, ['protein', 'veg']);
+
+    await addRecipe(DAD, 'Protein Chicken', ['1 lb chicken']);
+    const rice = await addRecipe(DAD, 'Carb Rice Side', ['1 cup rice']);
+    const beans = await addRecipe(DAD, 'Veg Bean Side', ['1 lb beans']);
+    await ok(DAD, 'POST', `/weeks/${MONDAY}/generate`);
+    assert.deepEqual(await sideNames(), ['Veg Bean Side']);
+    await ok(DAD, 'DELETE', `${sidesPath}/${beans}`);
+    assert.deepEqual((await addSide(rice)).meal.missing, ['veg']);
+
+    await ok(DAD, 'POST', '/suggestions');
+    assert.deepEqual(calls.profiles.at(-1)!.mealComponents, ['protein', 'veg']);
+    await ok(DAD, 'PATCH', '/household', { mealComponents: ['protein', 'carb', 'veg'] });
+    await ok(DAD, 'DELETE', `${sidesPath}/${rice}`);
+    assert.deepEqual((await ok(DAD, 'GET', `/weeks/${MONDAY}`)).days[0].meal.missing, ['carb', 'veg']);
+  });
+
+  it('edits provides, keeping completeMeal in step', async () => {
+    const id = await addRecipe(DAD, 'Protein Chicken', ['1 lb chicken']);
+    const patch = async (body: object) => {
+      const { provides, completeMeal } = await ok(DAD, 'PATCH', `/recipes/${id}`, body);
+      return [provides, completeMeal];
+    };
+    assert.deepEqual(await patch({ completeMeal: true }), [['protein', 'veg'], true]);
+    assert.deepEqual(await patch({ completeMeal: false }), [['protein'], false]);
+    assert.deepEqual(await patch({ provides: ['veg', 'carb', 'veg'] }), [['carb', 'veg'], true]);
+    assert.deepEqual(await patch({ rating: 4 }), [['carb', 'veg'], true]);
+    assert.deepEqual(await patch({ provides: [], completeMeal: true }), [[], false]);
+    assert.equal(await status(DAD, 'PATCH', `/recipes/${id}`, { provides: ['fat'] }), 400);
+  });
+
+  it('classifies only unchecked recipes, once, without spending the import cap', async () => {
+    const url = 'https://example.com/tacos';
+    await ok(DAD, 'POST', '/imports/url', { url });
+    await pool.query("UPDATE import_cache SET payload = payload - 'provides'");
+    const old = await ok(DAD, 'POST', '/imports/url', { url });
+    assert.deepEqual(old.provides, ['veg']);
+    const reviewed = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    await ok(DAD, 'PATCH', `/recipes/${reviewed}`, { provides: ['protein'] });
+    const imports = async () => (await pool.query('SELECT 1 FROM import_log')).rowCount;
+    const before = await imports();
+    const asked: ClassifyInput[][] = [];
+    const classifier: Pick<Importer, 'classify'> = {
+      async classify(recipes) {
+        asked.push(recipes);
+        if (asked.length === 1) throw new Error('model down');
+        return recipes.map(() => ({ course: 'side', provides: ['carb'], mealTypes: ['lunch'] }));
+      },
+    };
+    assert.deepEqual(await classifyRecipes(pool, classifier), { classified: 0, failed: 1 });
+    assert.deepEqual(await classifyRecipes(pool, classifier), { classified: 1, failed: 0 });
+    assert.deepEqual(await classifyRecipes(pool, classifier), { classified: 0, failed: 0 });
+    assert.deepEqual(asked, Array(2).fill([{ name: 'Imported Tacos 2', ingredients: ['1 lb beef'] }]));
+    const { course, provides, mealTypes } = await ok(DAD, 'GET', `/recipes/${old.id}`);
+    assert.deepEqual([course, provides, mealTypes], ['side', ['carb'], ['dinner']]);
+    assert.deepEqual((await ok(DAD, 'GET', `/recipes/${reviewed}`)).provides, ['protein']);
+    assert.equal(await imports(), before);
+  });
+
+  it('adds side ingredients to the grocery list, scaled and merged with the main', async () => {
+    await plan({ [MONDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef', '1 cup rice']) });
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { headcount: 6 });
+    const side = await addRecipe(DAD, 'Rice Side', ['2 cup rice', '1 lb beans']);
+    const quantities = async () =>
+      (await ok<GroceryList>(DAD, 'GET', `/weeks/${MONDAY}/grocery`)).items.map((item) => [item.label, item.quantity]);
+    await addSide(side);
+    assert.deepEqual(await quantities(), [['beans', 2], ['beef', 2], ['rice', 6]]);
+    await ok(DAD, 'DELETE', `/recipes/${side}`);
+    assert.deepEqual(await quantities(), [['beef', 2], ['rice', 2]]);
+  });
+
+  it("carries a skipped meal's side perishables over, until a side uses them", async () => {
+    await plan({ [SUNDAY]: await addRecipe(DAD, 'Fish', ['1 lb salmon']) });
+    await addSide(await addRecipe(DAD, 'Salad Side', ['2 cup spinach']), SUNDAY);
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}`, { status: 'deferred' });
+    assert.deepEqual(await onHand(), [['salmon', false], ['spinach', false]]);
+    await plan({ [NEXT_MONDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef']) });
+    await addSide(await addRecipe(DAD, 'Greens Side', ['1 cup spinach', '1 cup rice']), NEXT_MONDAY);
+    assert.deepEqual((await groceryLabels(NEXT_MONDAY)).sort(), ['beef', 'rice']);
+    await ok(DAD, 'PUT', `/meals/${NEXT_MONDAY}`, { status: 'made' });
+    assert.deepEqual(await onHand(), [['salmon', false], ['spinach', true]]);
+  });
+
+  it('applies a use-up side to the next planned meal', async () => {
+    const greens = await addRecipe(DAD, 'Greens Side', ['1 cup spinach']);
+    await plan({
+      [MONDAY]: await addRecipe(DAD, 'Salad', ['2 cup spinach']),
+      [WEDNESDAY]: await addRecipe(DAD, 'Stew', ['1 lb beef']),
+    });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { status: 'deferred' });
+    const { options } = await ok(DAD, 'GET', `/meals/${MONDAY}/use-up`);
+    const option = options.find((candidate: any) => candidate.type === 'side');
+    assert.deepEqual([option.date, option.recipeId, option.orphans], [WEDNESDAY, greens, []]);
+    const choice = { type: 'side', date: WEDNESDAY, recipeId: greens };
+    const week = await ok(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, choice);
+    assert.deepEqual(week.days[2].meal.sides.map((side: any) => side.id), [greens]);
+    assert.equal(await status(DAD, 'POST', `/meals/${MONDAY}/use-up/apply`, choice), 409);
   });
 });
 

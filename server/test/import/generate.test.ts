@@ -44,6 +44,7 @@ test('one flash call returns a complete recipe', async () => {
   assert.equal(recipe.sourceUrl, null);
   assert.equal(recipe.servings, 3);
   assert.equal(recipe.usedLlm, true);
+  assert.deepEqual(recipe.provides, ['protein', 'veg']);
   assert.equal(recipe.ingredients[1]!.quantity, 3);
   assert.equal(recipe.ingredients[1]!.unit, 'tbsp');
   assert.deepEqual(
@@ -84,4 +85,22 @@ test('diet restrictions and servings are enforced', async () => {
   setModelCaller(model.caller);
   await importer.generateRecipe('stir fry', profile);
   assert.equal(model.requests.length, 2);
+});
+
+test('course hint shapes the prompt and the result, default main', async () => {
+  const model = fakeModel(reply(), reply());
+  setModelCaller(model.caller);
+  assert.equal((await importer.generateRecipe('green beans', profile, 'side')).course, 'side');
+  assert.match(model.requests[0]!.prompt, /side dish to serve with a main/);
+  assert.equal((await importer.generateRecipe('stir fry', profile)).course, 'main');
+  assert.match(model.requests[1]!.prompt, /easy-to-prepare main dish/);
+});
+
+test('left-out components are a preference that never fails validation', async () => {
+  const model = fakeModel(reply({ provides: ['protein', 'carb', 'veg'] }));
+  setModelCaller(model.caller);
+  const recipe = await importer.generateRecipe('lasagna', { ...profile, mealComponents: ['protein', 'veg'] });
+  assert.deepEqual(recipe.provides, ['protein', 'carb', 'veg']);
+  assert.match(model.requests[0]!.prompt, /Unless the request asks for it, prefer a dish that is low in carbohydrates/);
+  assert.equal(model.requests.length, 1);
 });
