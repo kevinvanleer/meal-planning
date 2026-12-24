@@ -1,5 +1,8 @@
 import './testDatabase.ts';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
@@ -583,5 +586,59 @@ describe('prototype seed', () => {
       days.slice(0, 3).map(({ meal }: any) => [meal.recipe?.name ?? meal.offReason, meal.status, meal.notes]),
       [['Crack Chicken', 'made', 'Tasty'], ['Date Night', 'planned', null], ['Flaky Pie', 'deferred', null]],
     );
+  });
+});
+
+describe('response headers', () => {
+  const contentSecurityPolicy = (frameSrc: string) =>
+    "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data: https:; connect-src 'self' https://identitytoolkit.googleapis.com " +
+    `https://securetoken.googleapis.com https://www.googleapis.com; ${frameSrc}worker-src 'self'; ` +
+    "manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+  function assertHeaders(response: Response, cacheControl: string, frameSrc = '') {
+    const expected = {
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+      'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(), payment=()',
+      'Content-Security-Policy': contentSecurityPolicy(frameSrc),
+      'Cache-Control': cacheControl,
+    };
+    for (const [name, value] of Object.entries(expected)) assert.equal(response.headers.get(name), value, name);
+  }
+
+  it('covers API successes, errors and the grocery 304', async () => {
+    assertHeaders(await send(DAD, 'GET', '/me'), 'no-store');
+    assertHeaders(await send(DAD, 'GET', '/recipes/999'), 'no-store');
+    assertHeaders(await send(DAD, 'GET', '/nowhere'), 'no-store');
+    const path = `/weeks/${MONDAY}/grocery`;
+    const etag = (await send(DAD, 'GET', path)).headers.get('ETag')!;
+    const unchanged = await send(DAD, 'GET', path, undefined, { 'If-None-Match': etag });
+    assert.equal(unchanged.status, 304);
+    assert.equal(unchanged.headers.get('ETag'), etag);
+    assertHeaders(unchanged, 'no-store');
+  });
+
+  it('covers static files, caching only real hashed assets', async () => {
+    const webRoot = await mkdtemp(join(tmpdir(), 'cumin-web-'));
+    process.env.FIREBASE_PROJECT_ID = 'cumin-test';
+    try {
+      await mkdir(join(webRoot, 'assets'));
+      for (const file of ['index.html', 'sw.js', 'manifest.webmanifest', 'assets/index-abc.js']) {
+        await writeFile(join(webRoot, file), file);
+      }
+      const web = createApp({ importer: fakeImporter, webRoot });
+      const frameSrc = 'frame-src https://cumin-test.firebaseapp.com; ';
+      for (const path of ['/', '/sw.js', '/manifest.webmanifest', '/plan', '/assets/gone.js']) {
+        assertHeaders(await web.request(path), 'no-cache', frameSrc);
+      }
+      assertHeaders(await web.request('/assets/index-abc.js'), 'public, max-age=31536000, immutable', frameSrc);
+    } finally {
+      delete process.env.FIREBASE_PROJECT_ID;
+      await rm(webRoot, { recursive: true });
+    }
   });
 });
