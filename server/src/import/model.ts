@@ -1,4 +1,5 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import type { GenerateContentConfig } from '@google/genai';
 import { z } from 'zod';
 import { ImportError } from './errors.ts';
 
@@ -8,6 +9,8 @@ export type ModelRequest = {
   jsonSchema?: unknown;
   file?: { data: string; mimeType: string };
   search?: boolean;
+  thinking?: 'minimal';
+  signal?: AbortSignal;
 };
 
 export type ModelResponse = { text: string; sourceUrls: string[] };
@@ -16,7 +19,17 @@ export type ModelCaller = (request: ModelRequest) => Promise<ModelResponse>;
 
 let client: GoogleGenAI | null = null;
 
-const vertexCaller: ModelCaller = async ({ tier, prompt, jsonSchema, file, search }) => {
+export function generationConfig({ jsonSchema, search, thinking, signal }: ModelRequest): GenerateContentConfig {
+  return {
+    abortSignal: signal ?? AbortSignal.timeout(90_000),
+    ...(jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: jsonSchema } : {}),
+    ...(search ? { tools: [{ googleSearch: {} }] } : {}),
+    ...(thinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } } : {}),
+  };
+}
+
+const vertexCaller: ModelCaller = async (request) => {
+  const { tier, prompt, file } = request;
   client ??= new GoogleGenAI({
     enterprise: true,
     project: process.env.GOOGLE_CLOUD_PROJECT,
@@ -29,11 +42,7 @@ const vertexCaller: ModelCaller = async ({ tier, prompt, jsonSchema, file, searc
   const response = await client.models.generateContent({
     model,
     contents: [{ role: 'user', parts: [...(file ? [{ inlineData: file }] : []), { text: prompt }] }],
-    config: {
-      abortSignal: AbortSignal.timeout(90_000),
-      ...(jsonSchema ? { responseMimeType: 'application/json', responseJsonSchema: jsonSchema } : {}),
-      ...(search ? { tools: [{ googleSearch: {} }] } : {}),
-    },
+    config: generationConfig(request),
   });
   const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
   return {

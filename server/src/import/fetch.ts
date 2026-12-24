@@ -158,13 +158,26 @@ function decode(body: Buffer, contentType: string): string {
   }
 }
 
-export async function fetchPage(input: string): Promise<{ url: string; html: string }> {
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    signal.addEventListener('abort', abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+export async function fetchPage(
+  input: string,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<{ url: string; html: string }> {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   let url = parseUrl(input);
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const address = await publicAddress(url);
-      const { status, headers, body } = await network.request(url, address, signal);
+      const address = await abortable(publicAddress(url), signal);
+      const { status, headers, body } = await abortable(network.request(url, address, signal), signal);
       if (status >= 300 && status < 400 && headers.location) {
         url = parseUrl(headers.location, url);
         continue;
