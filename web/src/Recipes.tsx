@@ -67,16 +67,29 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [wish, setWish] = useState('');
   const [pending, setPending] = useState('');
 
-  const save = (path: string, body: unknown, waiting = 'Reading the recipe. This can take up to a minute.') =>
+  const save = (
+    path: string,
+    body: unknown,
+    waiting = 'Reading the recipe. This can take up to a minute.',
+    report = (failure: unknown) => setError(errorMessage(failure)),
+  ) =>
     run(async () => {
       setError('');
       setPending(waiting);
       try {
         open((await api<RecipeDetail>(path, 'POST', body)).id);
       } catch (failure) {
-        setError(errorMessage(failure));
+        report(failure);
       }
     });
+  const write = () =>
+    save('/recipes/generate', { request: wish.trim() }, 'Writing your recipe. This takes about 20 seconds.', (failure) =>
+      toast(
+        failure instanceof ApiError && failure.code === 'no_recipe'
+          ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
+          : errorMessage(failure),
+      ),
+    );
   const upload = (label: string, accept: string, capture?: 'environment') => (
     <label>
       {label}
@@ -124,7 +137,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (wish.trim()) void save('/recipes/generate', { request: wish.trim() }, 'Writing your recipe. This takes about 20 seconds.');
+          if (wish.trim()) void write();
         }}
       >
         <label>
