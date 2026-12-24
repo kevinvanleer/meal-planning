@@ -124,6 +124,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [instructions, setInstructions] = useState('');
   const [wish, setWish] = useState('');
   const [wishCourse, setWishCourse] = useState<Course>('main');
+  const [typedCourse, setTypedCourse] = useState<Course>('main');
 
   useEffect(() => addJob.watch(), []);
   useEffect(() => {
@@ -234,12 +235,19 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
           onSubmit={(event) => {
             event.preventDefault();
             const ingredientLines = lines.split('\n').map((line) => line.trim()).filter(Boolean);
-            void save('/recipes', { name: name.trim(), servings, instructions, ingredientLines });
+            void save('/recipes', { name: name.trim(), servings, instructions, ingredientLines, course: typedCourse });
           }}
         >
           <label>
             Name
             <input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} />
+          </label>
+          <label>
+            Served as
+            <select value={typedCourse} onChange={(event) => setTypedCourse(event.target.value as Course)}>
+              <option value="main">Main dish</option>
+              <option value="side">Side dish</option>
+            </select>
           </label>
           <label>
             Servings
