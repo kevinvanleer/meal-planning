@@ -14,7 +14,12 @@ export type User = {
 
 export type AppEnv = { Variables: { user: User; householdId: number } };
 
-export const dateSchema = z.iso.date();
+const FIRST_DATE = '2000-01-01';
+const LAST_DATE = '2099-12-31';
+
+export const dateSchema = z.iso
+  .date()
+  .refine((date) => date >= FIRST_DATE && date <= LAST_DATE, `must be between ${FIRST_DATE} and ${LAST_DATE}`);
 export const mondaySchema = dateSchema.refine((date) => weekdayIndex(date) === 0, 'must be a Monday');
 export const idSchema = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
@@ -35,11 +40,16 @@ function validate<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
 export async function readBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> {
   const text = await c.req.text();
   let json: unknown;
+  let hasNul = false;
   try {
-    json = text === '' ? {} : JSON.parse(text);
+    json = JSON.parse(text || '{}', (_key, value: unknown) => {
+      hasNul ||= typeof value === 'string' && value.includes('\0');
+      return value;
+    });
   } catch {
     fail(400, 'invalid_json');
   }
+  if (hasNul) fail(400, 'invalid_request', { issues: [{ path: '', message: 'must not contain NUL characters' }] });
   return validate(schema, json);
 }
 
@@ -47,9 +57,15 @@ export function readParam<T extends z.ZodType>(c: Context, name: string, schema:
   return validate(schema, c.req.param(name));
 }
 
+function withStorableText<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_key, item: unknown) =>
+    typeof item === 'string' ? item.replaceAll('\0', '').toWellFormed() : item,
+  ) as T;
+}
+
 export async function callImporter<T>(work: () => Promise<T>): Promise<T> {
   try {
-    return await work();
+    return withStorableText(await work());
   } catch (error) {
     console.error('importer failed', error);
     if (!(error instanceof ImportError)) fail(502, 'importer_failed');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
@@ -134,8 +135,16 @@ describe('invites', () => {
     assert.equal(await status(NEIGHBOR, 'DELETE', `/invites/${MOM}`), 404);
     assert.equal((await ok(MOM, 'GET', '/me')).household.name, 'Ours');
     assert.equal(await status(DAD, 'DELETE', `/invites/${MOM}`), 204);
-    assert.equal((await ok(MOM, 'GET', '/me')).household, null);
-    assert.equal(await status(MOM, 'GET', '/recipes'), 403);
+    assert.equal(await status(MOM, 'GET', '/me'), 403);
+    assert.equal(await status(MOM, 'POST', '/household', { name: 'Fresh cap' }), 403);
+    assert.equal((await ok(DAD, 'GET', '/me')).household.name, 'Ours');
+    await ok(DAD, 'POST', '/invites', { email: MOM });
+    assert.equal((await ok(MOM, 'GET', '/me')).household.name, 'Ours');
+  });
+
+  it('keeps a household founder in after their open invite is gone', async () => {
+    await pool.query('DELETE FROM invites WHERE email = $1', [DAD]);
+    assert.equal((await ok(DAD, 'GET', '/me')).household.name, 'Ours');
   });
 });
 
@@ -189,6 +198,50 @@ describe('household isolation', () => {
     assert.ok((await ok(NEIGHBOR, 'GET', `/weeks/${MONDAY}`)).days.every((day: any) => day.meal === null));
     assert.deepEqual((await ok(NEIGHBOR, 'GET', `/weeks/${MONDAY}/grocery`)).items, []);
     assert.equal((await plannedNames())[0], 'Secret Stew');
+  });
+});
+
+describe('input limits', () => {
+  it('dedupes and caps restrictions, and caps members', async () => {
+    const member = await ok(DAD, 'POST', '/members', { name: 'Mom', restrictions: ['gluten', 'gluten', 'soy'] });
+    assert.deepEqual(member.restrictions, ['gluten', 'soy']);
+    const flood = { restrictions: Array(12).fill('gluten') };
+    assert.equal(await status(DAD, 'PATCH', `/members/${member.id}`, flood), 400);
+    assert.equal(await status(DAD, 'POST', '/members', { name: 'Kid', ...flood }), 400);
+    for (let count = 1; count < 20; count += 1) await ok(DAD, 'POST', '/members', { name: `Guest ${count}` });
+    assert.equal(await status(DAD, 'POST', '/members', { name: 'One too many' }), 409);
+  });
+
+  it('rejects NUL characters in every kind of text', async () => {
+    const recipeId = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    const attempts: [string, string, unknown][] = [
+      ['PATCH', '/household', { name: 'a\0' }],
+      ['PATCH', '/household', { cuisines: ['a\0'] }],
+      ['POST', '/members', { name: 'a\0' }],
+      ['POST', '/recipes', { name: 'Soup', servings: 3, ingredientLines: ['1 lb a\0'] }],
+      ['PATCH', `/recipes/${recipeId}`, { removeTag: { kind: 'cuisine', value: 'a\0' } }],
+      ['PUT', `/meals/${MONDAY}`, { offReason: 'a\0' }],
+      ['POST', `/weeks/${MONDAY}/grocery/items`, { label: 'a\0' }],
+    ];
+    for (const [method, path, body] of attempts) {
+      assert.equal(await status(DAD, method, path, body), 400, `${method} ${path}`);
+    }
+    assert.equal((await ok(DAD, 'PATCH', '/household', { name: 'C:\\u0000' })).name, 'C:\\u0000');
+  });
+
+  it('rejects dates outside 2000 to 2099', async () => {
+    for (const date of ['9999-12-27', '0000-01-03']) {
+      assert.equal(await status(DAD, 'GET', `/weeks/${date}`), 400);
+    }
+    assert.equal(await status(DAD, 'POST', '/weeks/0001-01-01/generate'), 400);
+    assert.equal(await status(DAD, 'PUT', '/meals/9999-12-31', { offReason: 'Party' }), 400);
+  });
+
+  it('stores imports with absurd servings, NUL characters and oversized names', async () => {
+    const recipe = await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/hostile' });
+    assert.equal(recipe.servings, 3);
+    assert.equal(recipe.instructions, 'Cook.');
+    assert.equal(recipe.name.length, 200);
   });
 });
 
@@ -344,6 +397,23 @@ describe('grocery list', () => {
     assert.deepEqual(responses.map((response) => response.status).sort(), [200, 409]);
   });
 
+  it('answers 404 when an item disappears while it is being unchecked', async () => {
+    const itemId = await oneItemList();
+    const deleter = await pool.connect();
+    try {
+      await deleter.query('BEGIN');
+      await deleter.query('UPDATE grocery_lists SET updated_at = now()');
+      await deleter.query('DELETE FROM grocery_list_items WHERE id = $1', [itemId]);
+      const unchecking = status(DAD, 'PUT', `/grocery/items/${itemId}/check`, { checked: false });
+      const waiting = `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      while ((await deleter.query(waiting)).rowCount === 0) await sleep(5);
+      await deleter.query('COMMIT');
+      assert.equal(await unchecking, 404);
+    } finally {
+      deleter.release(true);
+    }
+  });
+
   it('keeps manual items and checks on unchanged lines through a rebuild', async () => {
     const itemId = await oneItemList();
     await ok(DAD, 'PUT', `/grocery/items/${itemId}/check`, { checked: true });
@@ -434,6 +504,34 @@ describe('grocery list', () => {
     } finally {
       delete process.env.INSTACART_API_KEY;
     }
+  });
+
+  it('caps manual items per list', async () => {
+    await oneItemList();
+    await pool.query(
+      "INSERT INTO grocery_list_items (list_id, label, manual) SELECT id, 'filler', true FROM grocery_lists, generate_series(1, 199)",
+    );
+    const add = () => status(DAD, 'POST', `/weeks/${MONDAY}/grocery/items`, { label: 'Paper towels' });
+    assert.equal(await add(), 201);
+    assert.equal(await add(), 409);
+    assert.equal(await status(DAD, 'POST', `/weeks/${NEXT_MONDAY}/grocery/items`, { label: 'Paper towels' }), 201);
+  });
+
+  it('accepts staples only from the household\'s own recipes and lists', async () => {
+    const recipeId = await addRecipe(DAD, 'Stew', ['1 lb beef']);
+    const { ingredientId } = (await ok(DAD, 'GET', `/recipes/${recipeId}`)).ingredients[0];
+    const path = `/pantry/${ingredientId}`;
+    assert.equal(await status(NEIGHBOR, 'PUT', path), 404);
+    assert.deepEqual((await ok(NEIGHBOR, 'GET', '/pantry')).staples, []);
+    assert.equal(await status(DAD, 'PUT', path), 204);
+    assert.equal(await status(DAD, 'PUT', path), 204);
+
+    await ok(NEIGHBOR, 'POST', `/weeks/${MONDAY}/grocery/items`, { label: 'Beef' });
+    await pool.query(
+      `UPDATE grocery_list_items SET ingredient_id = $1 WHERE label = 'Beef'`,
+      [ingredientId],
+    );
+    assert.equal(await status(NEIGHBOR, 'PUT', path), 204);
   });
 
   it('leaves pantry staples off', async () => {

@@ -70,7 +70,7 @@ async function admit(identity: Identity): Promise<User> {
       [identity.email],
     );
     const invite = invites.rows[0];
-    if (!rows[0] && !invite) fail(403, 'not_invited');
+    if (!rows[0]?.householdId && !invite) fail(403, 'not_invited');
     const saved = await client.query<User>(
       `INSERT INTO users AS u (email, firebase_uid, display_name, household_id)
        VALUES ($1, $2, $3, $4)

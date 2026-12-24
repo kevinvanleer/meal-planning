@@ -17,6 +17,8 @@ import type { AppEnv } from '../http.ts';
 import { AISLES } from '../import/types.ts';
 import { createShoppingPage } from '../instacart.ts';
 
+const MAX_MANUAL_ITEMS = 200;
+
 const manualItem = z.object({
   label: z.string().trim().min(1).max(200),
   quantity: z.number().positive().max(100_000).nullable().default(null),
@@ -59,6 +61,11 @@ export function groceryRoutes() {
     await buildIfMissing(householdId, monday);
     const item = await tx(async (client) => {
       const list = await touchList(client, householdId, monday);
+      const manualItems = await client.query<{ count: number }>(
+        'SELECT count(*)::int FROM grocery_list_items WHERE list_id = $1 AND manual',
+        [list.id],
+      );
+      if (manualItems.rows[0]!.count >= MAX_MANUAL_ITEMS) fail(409, 'item_limit_reached');
       const { rows } = await client.query<{ id: number }>(
         `INSERT INTO grocery_list_items (list_id, label, quantity, unit, aisle, manual)
          VALUES ($1, $2, $3, $4, $5, true) RETURNING id`,
@@ -101,7 +108,8 @@ export function groceryRoutes() {
       if (!(await touchListOfItem(client, c.get('householdId'), id))) fail(404, 'not_found');
       const claimed = checked ? await checkItem(client, id, userId) : true;
       if (!checked) await uncheckItem(client, id);
-      const current = (await getItem(client, id))!;
+      const current = await getItem(client, id);
+      if (!current) fail(404, 'not_found');
       if (!claimed && current.checkedById !== userId) {
         fail(409, 'already_checked', { checkedBy: current.checkedBy, checkedAt: current.checkedAt });
       }
@@ -124,7 +132,14 @@ export function groceryRoutes() {
     const ingredientId = readParam(c, 'ingredientId', idSchema);
     const { rowCount } = await pool.query(
       `INSERT INTO pantry_staples (household_id, ingredient_id)
-       SELECT $1, id FROM ingredients WHERE id = $2
+       SELECT $1, i.id FROM ingredients i
+       WHERE i.id = $2 AND (
+         EXISTS (
+           SELECT 1 FROM recipe_ingredients ri JOIN recipes r ON r.id = ri.recipe_id
+           WHERE ri.ingredient_id = i.id AND r.household_id = $1)
+         OR EXISTS (
+           SELECT 1 FROM grocery_list_items gi JOIN grocery_lists l ON l.id = gi.list_id
+           WHERE gi.ingredient_id = i.id AND l.household_id = $1))
        ON CONFLICT (household_id, ingredient_id) DO UPDATE SET ingredient_id = EXCLUDED.ingredient_id`,
       [c.get('householdId'), ingredientId],
     );

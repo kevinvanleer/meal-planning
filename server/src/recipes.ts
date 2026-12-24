@@ -86,7 +86,17 @@ export async function ownsRecipe(db: Db, householdId: number, id: number): Promi
   return rowCount === 1;
 }
 
-const canonicalName = (ingredient: ParsedIngredient) => ingredient.name.trim().toLowerCase();
+const MAX_NAME_LENGTH = 200;
+const MAX_SERVINGS = 1000;
+
+const canonicalName = (ingredient: ParsedIngredient) =>
+  ingredient.name.trim().toLowerCase().slice(0, MAX_NAME_LENGTH);
+
+function plausibleServings(servings: number | null): number | null {
+  if (servings === null) return null;
+  const rounded = Math.max(1, Math.round(servings));
+  return rounded <= MAX_SERVINGS ? rounded : null;
+}
 
 async function catalogIngredients(db: Db, ingredients: ParsedIngredient[]): Promise<Map<string, number>> {
   const named = ingredients.filter((ingredient) => canonicalName(ingredient) !== '');
@@ -122,9 +132,9 @@ export async function saveRecipe(db: Db, householdId: number, parsed: ParsedReci
      RETURNING id`,
     [
       householdId,
-      await availableName(db, householdId, parsed.name.trim()),
+      await availableName(db, householdId, parsed.name.trim().slice(0, MAX_NAME_LENGTH)),
       parsed.sourceUrl,
-      parsed.servings === null ? null : Math.max(1, Math.round(parsed.servings)),
+      plausibleServings(parsed.servings),
       parsed.instructions,
       JSON.stringify(parsed.prepSteps),
       JSON.stringify(parsed.tips),

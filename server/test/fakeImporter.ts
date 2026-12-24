@@ -46,6 +46,10 @@ export const fakeImporter: Importer = {
     if (url.includes('no-recipe')) throw new ImportError('no_recipe', 'No recipe was found');
     if (url.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
     if (url.includes('broken')) throw new Error('secret upstream detail');
+    if (url.includes('hostile')) {
+      const name = Array.from({ length: 5000 }, (_, index) => (index * 7919).toString(36)).join('');
+      return { ...parse(imported), name, servings: 99_999_999_999, instructions: 'Co\0ok.' };
+    }
     return parse(imported);
   },
   async importFromFile() {

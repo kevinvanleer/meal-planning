@@ -23,10 +23,14 @@ const HOUSEHOLD_COLUMNS = `id, name, default_servings AS "defaultServings", cuis
   taste_text AS "tasteText", import_cap_monthly AS "importCapMonthly"`;
 const MEMBER_COLUMNS = `id, name, restrictions, usually_eats AS "usuallyEats"`;
 
+const RESTRICTIONS = [...ALLERGENS, 'vegetarian', 'vegan'] as const;
+const MAX_MEMBERS = 20;
+const MAX_CUISINES = 50;
+
 const nameSchema = z.string().trim().min(1).max(200);
 const servingsSchema = z.number().int().min(1).max(50);
-const cuisinesSchema = z.array(z.string().trim().toLowerCase().min(1).max(50)).max(50);
-const emailSchema = z.string().trim().toLowerCase().pipe(z.email());
+const cuisinesSchema = z.array(z.string().trim().toLowerCase().min(1).max(50)).max(MAX_CUISINES);
+const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
 const householdCreate = z.object({ name: nameSchema, defaultServings: servingsSchema.default(3) });
 const householdPatch = z.object({
@@ -37,7 +41,11 @@ const householdPatch = z.object({
 });
 const memberCreate = z.object({
   name: nameSchema,
-  restrictions: z.array(z.enum([...ALLERGENS, 'vegetarian', 'vegan'])).default([]),
+  restrictions: z
+    .array(z.enum(RESTRICTIONS))
+    .max(RESTRICTIONS.length)
+    .transform((values) => [...new Set(values)])
+    .default([]),
   usuallyEats: z.boolean().default(true),
 });
 const memberPatch = z.object({
@@ -112,7 +120,7 @@ export function householdRoutes(importer: Importer) {
       const next = { ...latest, ...body };
       const cuisines = [
         ...new Set([...next.cuisines, ...inferred.map((cuisine) => cuisine.trim().toLowerCase())]),
-      ];
+      ].slice(0, MAX_CUISINES);
       const { rows } = await client.query<Household>(
         `UPDATE households SET name = $2, default_servings = $3, cuisines = $4, taste_text = $5
          WHERE id = $1 RETURNING ${HOUSEHOLD_COLUMNS}`,
@@ -171,12 +179,18 @@ export function householdRoutes(importer: Importer) {
 
   app.post('/members', async (c) => {
     const body = await readBody(c, memberCreate);
-    const { rows } = await pool.query<Member>(
-      `INSERT INTO members (household_id, name, restrictions, usually_eats)
-       VALUES ($1, $2, $3, $4) RETURNING ${MEMBER_COLUMNS}`,
-      [c.get('householdId'), body.name, body.restrictions, body.usuallyEats],
-    );
-    return c.json(rows[0]!, 201);
+    const householdId = c.get('householdId');
+    const member = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      if ((await listMembers(client, householdId)).length >= MAX_MEMBERS) fail(409, 'member_limit_reached');
+      const { rows } = await client.query<Member>(
+        `INSERT INTO members (household_id, name, restrictions, usually_eats)
+         VALUES ($1, $2, $3, $4) RETURNING ${MEMBER_COLUMNS}`,
+        [householdId, body.name, body.restrictions, body.usuallyEats],
+      );
+      return rows[0]!;
+    });
+    return c.json(member, 201);
   });
 
   app.patch('/members/:id', async (c) => {
