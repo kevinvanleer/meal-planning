@@ -21,6 +21,7 @@ resource "google_identity_platform_config" "cumin" {
   authorized_domains = concat(
     [
       "localhost",
+      local.domain,
       "${local.project}.firebaseapp.com",
       "${local.project}.web.app",
     ],

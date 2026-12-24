@@ -195,3 +195,16 @@ resource "google_cloud_run_v2_job" "seed" {
     google_secret_manager_secret_iam_member.run,
   ]
 }
+
+resource "google_cloud_run_domain_mapping" "cumin" {
+  name     = local.domain
+  location = local.region
+
+  metadata {
+    namespace = local.project
+  }
+
+  spec {
+    route_name = google_cloud_run_v2_service.cumin.name
+  }
+}

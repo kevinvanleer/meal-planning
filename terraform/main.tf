@@ -25,6 +25,7 @@ terraform {
 locals {
   project = "cumin-meals-6699"
   region  = "us-central1"
+  domain  = "cumin.kevinvanleer.com"
 }
 
 provider "google" {

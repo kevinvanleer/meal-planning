@@ -25,3 +25,7 @@ output "firebase_app_id" {
 output "cloudsql_connection_name" {
   value = google_sql_database_instance.cumin.connection_name
 }
+
+output "domain_dns_records" {
+  value = google_cloud_run_domain_mapping.cumin.status[0].resource_records
+}
