@@ -90,6 +90,16 @@ export const authenticate = createMiddleware<AppEnv>(async (c, next) => {
   await next();
 });
 
+export function isAdmin(email: string): boolean {
+  const admins = (process.env.ADMIN_EMAILS ?? '').split(',').map((entry) => entry.trim().toLowerCase());
+  return admins.includes(email);
+}
+
+export const requireAdmin = createMiddleware<AppEnv>(async (c, next) => {
+  if (!isAdmin(c.get('user').email)) fail(403, 'forbidden');
+  await next();
+});
+
 export const requireHousehold = createMiddleware<AppEnv>(async (c, next) => {
   const { householdId } = c.get('user');
   if (householdId === null) fail(403, 'no_household');

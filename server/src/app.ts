@@ -11,6 +11,7 @@ import { fail } from './http.ts';
 import type { AppEnv } from './http.ts';
 import type { Importer } from './import/types.ts';
 import { accountRoutes, householdRoutes } from './routes/account.ts';
+import { adminRoutes } from './routes/admin.ts';
 import { groceryRoutes } from './routes/grocery.ts';
 import { planRoutes } from './routes/plan.ts';
 import { recipeRoutes } from './routes/recipes.ts';
@@ -68,6 +69,7 @@ export function createApp({ importer, webRoot = WEB_ROOT }: { importer: Importer
   api.use(authenticate);
   api.use((c, next) => (c.req.path === FILE_IMPORT_PATH ? next() : limitJsonBody(c, next)));
   api.route('/', accountRoutes());
+  api.route('/admin', adminRoutes());
   api.use(requireHousehold);
   api.route('/', householdRoutes(importer));
   api.route('/', recipeRoutes(importer));

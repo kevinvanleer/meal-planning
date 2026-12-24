@@ -29,3 +29,8 @@ output "cloudsql_connection_name" {
 output "domain_dns_records" {
   value = google_cloud_run_domain_mapping.cumin.status[0].resource_records
 }
+
+output "admin_emails" {
+  value     = var.admin_emails
+  sensitive = true
+}

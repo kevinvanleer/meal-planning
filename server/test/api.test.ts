@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
 import type { GroceryList } from '../src/grocery.ts';
@@ -146,6 +146,89 @@ describe('invites', () => {
   it('keeps a household founder in after their open invite is gone', async () => {
     await pool.query('DELETE FROM invites WHERE email = $1', [DAD]);
     assert.equal((await ok(DAD, 'GET', '/me')).household.name, 'Ours');
+  });
+});
+
+describe('admin', () => {
+  const ADMIN = 'admin@example.com';
+  const FOUNDER = 'founder@example.com';
+  const invites = async () => (await ok(ADMIN, 'GET', '/admin/invites')).invites;
+
+  beforeEach(async () => {
+    process.env.ADMIN_EMAILS = `other@example.com, ${ADMIN.toUpperCase()} `;
+    await pool.query('INSERT INTO invites (email) VALUES ($1)', [ADMIN]);
+    await ok(ADMIN, 'GET', '/me');
+  });
+
+  afterEach(() => {
+    delete process.env.ADMIN_EMAILS;
+  });
+
+  it('refuses every admin route to everyone else, and to all when no admin is configured', async () => {
+    const routes: [string, string, unknown?][] = [
+      ['GET', '/admin/invites'],
+      ['POST', '/admin/invites', { email: FOUNDER }],
+      ['DELETE', `/admin/invites/${ADMIN}`],
+      ['GET', '/admin/households'],
+    ];
+    const assertForbidden = async (email: string) => {
+      for (const [method, path, body] of routes) {
+        const response = await send(email, method, path, body);
+        assert.equal(response.status, 403, `${method} ${path}`);
+        assert.deepEqual(await response.json(), { error: 'forbidden' });
+      }
+    };
+    await assertForbidden(DAD);
+    assert.equal((await ok(DAD, 'GET', '/me')).admin, false);
+    assert.equal((await ok(ADMIN, 'GET', '/me')).admin, true);
+    for (const unset of ['', ' , ']) {
+      process.env.ADMIN_EMAILS = unset;
+      await assertForbidden(ADMIN);
+    }
+    process.env.ADMIN_EMAILS = 'stranger@example.com';
+    const stranger = await send('stranger@example.com', 'GET', '/admin/households');
+    assert.deepEqual(await stranger.json(), { error: 'not_invited' });
+  });
+
+  it('invites a founder who creates a household and stays in it without the invite', async () => {
+    const invite = await ok(ADMIN, 'POST', '/admin/invites', { email: ' Founder@Example.com ' });
+    assert.deepEqual(Object.keys(invite), ['email', 'createdAt']);
+    assert.equal(invite.email, FOUNDER);
+    assert.equal((await ok(FOUNDER, 'GET', '/me')).household, null);
+    const conflict = await send(ADMIN, 'POST', '/admin/invites', { email: FOUNDER });
+    assert.deepEqual([conflict.status, await conflict.json()], [409, { error: 'already_invited' }]);
+    assert.ok((await invites()).some((open: any) => open.email === FOUNDER));
+
+    await ok(FOUNDER, 'POST', '/household', { name: 'Founders' });
+    assert.ok(!(await invites()).some((open: any) => open.email === FOUNDER));
+    const member = await send(ADMIN, 'POST', '/admin/invites', { email: FOUNDER });
+    assert.deepEqual([member.status, await member.json()], [409, { error: 'already_member' }]);
+    assert.equal(await status(ADMIN, 'DELETE', `/admin/invites/${FOUNDER}`), 204);
+    assert.equal((await ok(FOUNDER, 'GET', '/me')).household.name, 'Founders');
+  });
+
+  it('revokes open invites only', async () => {
+    await ok(ADMIN, 'POST', '/admin/invites', { email: FOUNDER });
+    assert.equal(await status(ADMIN, 'DELETE', `/admin/invites/${FOUNDER}`), 204);
+    assert.equal(await status(FOUNDER, 'GET', '/me'), 403);
+    assert.equal(await status(ADMIN, 'DELETE', `/admin/invites/${MOM}`), 404);
+    assert.equal(await status(ADMIN, 'POST', '/admin/invites', { email: MOM }), 409);
+    assert.equal((await ok(MOM, 'GET', '/me')).household.name, 'Ours');
+  });
+
+  it('lists open invites and household counts without exposing anyone else', async () => {
+    await addRecipe(DAD, 'Secret Stew', ['1 lb beef']);
+    await ok(MOM, 'GET', '/me');
+    assert.deepEqual((await invites()).map((open: any) => open.email), [ADMIN]);
+    const response = await ok(ADMIN, 'GET', '/admin/households');
+    assert.deepEqual(
+      response.households.map(({ id, createdAt, ...rest }: any) => rest),
+      [
+        { name: 'Ours', users: 2, recipes: 1, importsThisMonth: 1, importCapMonthly: 60 },
+        { name: 'Theirs', users: 1, recipes: 0, importsThisMonth: 0, importCapMonthly: 60 },
+      ],
+    );
+    assert.doesNotMatch(JSON.stringify(response), /@|Stew/);
   });
 });
 

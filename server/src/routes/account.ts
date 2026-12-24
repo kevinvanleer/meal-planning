@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { isAdmin } from '../auth.ts';
 import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
 import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
@@ -30,7 +31,7 @@ const MAX_CUISINES = 50;
 const nameSchema = z.string().trim().min(1).max(200);
 const servingsSchema = z.number().int().min(1).max(50);
 const cuisinesSchema = z.array(z.string().trim().toLowerCase().min(1).max(50)).max(MAX_CUISINES);
-const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
+export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
 const householdCreate = z.object({ name: nameSchema, defaultServings: servingsSchema.default(3) });
 const householdPatch = z.object({
@@ -70,6 +71,7 @@ export async function listMembers(db: Db, householdId: number): Promise<Member[]
 async function describeAccount({ householdId, ...user }: User) {
   return {
     user,
+    admin: isAdmin(user.email),
     household: householdId === null ? null : await getHousehold(pool, householdId),
     members: householdId === null ? [] : await listMembers(pool, householdId),
   };

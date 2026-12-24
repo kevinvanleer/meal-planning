@@ -85,6 +85,7 @@ resource "google_cloud_run_v2_service" "cumin" {
           FIREBASE_PROJECT_ID  = local.project
           GOOGLE_CLOUD_PROJECT = local.project
           VERTEX_LOCATION      = "global"
+          ADMIN_EMAILS         = var.admin_emails
         }
 
         content {

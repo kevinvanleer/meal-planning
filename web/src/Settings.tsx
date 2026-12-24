@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Admin } from './Admin.tsx';
 import { api } from './api.ts';
 import { authEnabled } from './auth.ts';
 import { CUISINES, label, METHODS, OFF_REASONS, weekdayName } from './format.ts';
@@ -46,6 +47,7 @@ export function Settings({ account, reload, onSignOut }: { account: Account; rel
       ) : (
         <p className="muted">Local development: signed in as {account.user.email}</p>
       )}
+      {account.admin && <Admin />}
     </>
   );
 }
@@ -279,7 +281,7 @@ function Invites({ ownEmail }: { ownEmail: string }) {
   };
   return (
     <section className="card">
-      <h2>Invites</h2>
+      <h2>Invite to this household</h2>
       {!data && <Pending error={error} retry={reload} />}
       {data?.invites.length === 0 && <p className="muted">Invite someone to share the plan and grocery list.</p>}
       <ul className="list">

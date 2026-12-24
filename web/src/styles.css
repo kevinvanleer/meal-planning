@@ -472,6 +472,11 @@ dialog > details {
   border-top: 1px solid var(--line);
 }
 
+.admin {
+  border-top: 3px solid var(--accent);
+  margin-top: 2rem;
+}
+
 .email {
   flex: 1;
   min-width: 0;

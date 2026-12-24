@@ -10,7 +10,7 @@ export type Household = {
 
 export type Member = { id: number; name: string; restrictions: string[]; usuallyEats: boolean };
 
-export type Account = { user: User; household: Household | null; members: Member[] };
+export type Account = { user: User; household: Household | null; members: Member[]; admin: boolean };
 
 export type Tag = { kind: string; value: string; confidence: number | null; verified: boolean };
 
