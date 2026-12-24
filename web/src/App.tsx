@@ -12,6 +12,8 @@ import { attempt } from './toast.ts';
 import type { Account } from './types.ts';
 import { Pending, Toasts } from './ui.tsx';
 
+const LAST_UID = 'cumin.uid';
+
 const TABS = {
   plan: { title: 'Plan', icon: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4' },
   grocery: { title: 'Grocery', icon: 'M3 4h2l2 11h11l2-8H6M9 20h.01M17 20h.01' },
@@ -31,13 +33,22 @@ async function signOut() {
 }
 
 export function App() {
-  const [signedIn, setSignedIn] = useState<boolean>();
-  useEffect(() => watchSignIn(setSignedIn), []);
+  const [uid, setUid] = useState<string | null>();
+  useEffect(() => {
+    let queue = Promise.resolve();
+    return watchSignIn((next) => {
+      queue = queue.then(async () => {
+        if (next === null || next !== localStorage.getItem(LAST_UID)) await clearOfflineData();
+        if (next) localStorage.setItem(LAST_UID, next);
+        setUid(next);
+      });
+    });
+  }, []);
   return (
     <>
-      {signedIn === undefined && <Pending retry={() => {}} />}
-      {signedIn === false && <SignIn />}
-      {signedIn && <Home />}
+      {uid === undefined && <Pending retry={() => {}} />}
+      {uid === null && <SignIn />}
+      {uid && <Home key={uid} />}
       <Toasts />
     </>
   );

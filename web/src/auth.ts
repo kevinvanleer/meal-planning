@@ -16,12 +16,12 @@ const auth = env.VITE_FIREBASE_API_KEY
 
 export const authEnabled = auth !== null;
 
-export function watchSignIn(listener: (signedIn: boolean) => void): () => void {
+export function watchSignIn(listener: (uid: string | null) => void): () => void {
   if (!auth) {
-    listener(true);
+    listener('dev');
     return () => {};
   }
-  return onAuthStateChanged(auth, (user) => listener(user !== null));
+  return onAuthStateChanged(auth, (user) => listener(user?.uid ?? null));
 }
 
 export async function idToken(): Promise<string | undefined> {
