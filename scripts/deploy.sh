@@ -47,6 +47,12 @@ fi
 
 "$tf" apply -input=false -auto-approve -var "image=${image}"
 
+browser_key="$(gcloud services api-keys list --project "$project" \
+  --filter='displayName~"Browser key"' --limit=1 --format='value(name)')"
+gcloud services api-keys update "$browser_key" \
+  --api-target=service=identitytoolkit.googleapis.com \
+  --api-target=service=securetoken.googleapis.com >/dev/null
+
 token="$(gcloud auth print-access-token)"
 google_idp="$(curl -fsS "https://identitytoolkit.googleapis.com/admin/v2/projects/${project}/defaultSupportedIdpConfigs" \
   -H "Authorization: Bearer ${token}" -H "x-goog-user-project: ${project}")"
