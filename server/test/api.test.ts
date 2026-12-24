@@ -440,6 +440,7 @@ describe('shared recipes', () => {
         shared: true,
         generated: false,
         lastCooked: null,
+        nutrition: null,
         tags: [{ kind: 'cuisine', value: 'mexican', confidence: 0.6, verified: false }],
         households: 1,
       },

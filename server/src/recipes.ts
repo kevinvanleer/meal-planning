@@ -1,5 +1,6 @@
 import type { Db } from './db.ts';
 import type { MealType, ParsedIngredient, ParsedRecipe } from './import/types.ts';
+import type { Nutrition } from './nutrition/compute.ts';
 import type { PlanningRecipe } from './planner.ts';
 
 export type RecipeSummary = {
@@ -14,6 +15,7 @@ export type RecipeSummary = {
   shared: boolean;
   generated: boolean;
   lastCooked: string | null;
+  nutrition: Nutrition | null;
   tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
 };
 
@@ -36,7 +38,7 @@ export type RecipeDetail = RecipeSummary & {
 
 const SUMMARY_COLUMNS = `
   r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated,
-  r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes",
+  r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes", r.nutrition,
   (SELECT max(m.date) FROM meals m
     WHERE m.recipe_id = r.id
       AND (m.status = 'made' OR (m.status = 'planned' AND m.date < CURRENT_DATE))) AS "lastCooked",

@@ -9,6 +9,7 @@ import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
 import { TAG_KINDS } from '../import/types.ts';
 import type { HouseholdProfile, Importer, MealType, ParsedRecipe } from '../import/types.ts';
+import { updateRecipeNutrition } from '../nutrition/index.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
@@ -56,6 +57,15 @@ export function normalizeUrl(input: string): string {
   return url.href;
 }
 
+async function presentSaved(householdId: number, recipeId: number) {
+  try {
+    await updateRecipeNutrition(pool, recipeId);
+  } catch (error) {
+    console.error(error);
+  }
+  return getRecipe(pool, householdId, recipeId);
+}
+
 async function importRecipe(
   householdId: number,
   source: { kind: 'url' | 'file'; cacheKey: string; load: () => Promise<ParsedRecipe> },
@@ -77,7 +87,7 @@ async function importRecipe(
     ]);
     return saveRecipe(client, householdId, parsed, { shared: source.kind === 'url' });
   });
-  return getRecipe(pool, householdId, recipeId);
+  return presentSaved(householdId, recipeId);
 }
 
 async function loadProfile(householdId: number): Promise<HouseholdProfile> {
@@ -127,7 +137,7 @@ export function recipeRoutes(importer: Importer) {
       if (owned.includes(recipeIdentity(source))) fail(409, 'already_added');
       return copyRecipe(client, householdId, source);
     });
-    return c.json(await getRecipe(pool, householdId, copyId), 201);
+    return c.json(await presentSaved(householdId, copyId), 201);
   });
 
   app.get('/recipes/:id', async (c) => {
@@ -147,7 +157,7 @@ export function recipeRoutes(importer: Importer) {
       await lockHousehold(client, householdId);
       return saveRecipe(client, householdId, { ...enriched, name: body.name, servings: body.servings });
     });
-    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+    return c.json(await presentSaved(householdId, recipeId), 201);
   });
 
   app.post('/recipes/generate', async (c) => {
@@ -161,7 +171,7 @@ export function recipeRoutes(importer: Importer) {
       const recipe = { ...written, sourceUrl: null };
       return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
-    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+    return c.json(await presentSaved(householdId, recipeId), 201);
   });
 
   app.patch('/recipes/:id', async (c) => {

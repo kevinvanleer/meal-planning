@@ -164,5 +164,6 @@ One provider behind one module. A fixture set of recipes from the prototype data
 - Deploy: `scripts/deploy.sh` (builds the image with Cloud Build, applies Terraform, enables Google sign-in on first run).
 - Infrastructure only: `scripts/tf.sh plan -var image=<current image>`.
 - Load the prototype's recipes and meals as the first household: `scripts/seed.sh`.
+- Load USDA food data and compute missing recipe nutrition: `scripts/nutrition.sh` (run after the first deploy with nutrition; safe to repeat).
 - Local development: `docker compose up -d`, then in `server/` run `npm run migrate` and `npm start` with `DATABASE_URL` and `DEV_AUTH_EMAIL` set; in `web/` run `npm run dev`.
 - Tests: `npm test` in `server/` and in `web/`.
