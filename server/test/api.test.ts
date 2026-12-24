@@ -721,6 +721,35 @@ describe('several meals a day', () => {
       [TUESDAY, 'dinner', 'Stew'],
     ]);
   });
+
+  it('carries over what two skipped meals on one day leave behind, each on its own', async () => {
+    const carried = async () =>
+      (
+        await pool.query(
+          `SELECT o.from_meal_type AS "mealType", i.name FROM on_hand_items o
+           JOIN ingredients i ON i.id = o.ingredient_id WHERE o.used_at IS NULL ORDER BY 1, 2`,
+        )
+      ).rows.map((row) => [row.mealType, row.name]);
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}?mealType=lunch`, {
+      recipeId: await suit('Salad', ['lunch'], ['2 cup spinach', '1 lb chicken']),
+    });
+    await plan({ [SUNDAY]: await addRecipe(DAD, 'Fish', ['1 lb salmon', '1 lb chicken']) });
+    await shop();
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}`, { status: 'deferred' });
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}?mealType=lunch`, { status: 'deferred' });
+    assert.deepEqual(await carried(), [
+      ['dinner', 'chicken'],
+      ['dinner', 'salmon'],
+      ['lunch', 'chicken'],
+      ['lunch', 'spinach'],
+    ]);
+    await plan({ [NEXT_MONDAY]: await addRecipe(DAD, 'Bowl', ['1 cup spinach', '1 lb salmon', '1 cup rice']) });
+    assert.deepEqual(await groceryLabels(NEXT_MONDAY), ['rice']);
+
+    await ok(DAD, 'PUT', `/meals/${SUNDAY}?mealType=lunch`, { status: 'planned' });
+    assert.deepEqual(await carried(), [['dinner', 'chicken'], ['dinner', 'salmon']]);
+    assert.deepEqual((await groceryLabels(NEXT_MONDAY)).sort(), ['rice', 'spinach']);
+  });
 });
 
 describe('grocery list', () => {

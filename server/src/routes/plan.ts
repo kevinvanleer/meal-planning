@@ -212,15 +212,16 @@ async function loadUseUp(db: Db, householdId: number, { date, mealType }: Slot) 
   });
 }
 
-async function setOnHand(db: Db, householdId: number, fromDate: string, items: Perishable[]): Promise<void> {
+async function setOnHand(db: Db, householdId: number, from: Slot, items: Perishable[]): Promise<void> {
   await db.query(
-    'DELETE FROM on_hand_items WHERE household_id = $1 AND from_meal_date = $2 AND used_at IS NULL',
-    [householdId, fromDate],
+    `DELETE FROM on_hand_items
+     WHERE household_id = $1 AND from_meal_date = $2 AND from_meal_type = $3 AND used_at IS NULL`,
+    [householdId, from.date, from.mealType],
   );
   await db.query(
-    `INSERT INTO on_hand_items (household_id, ingredient_id, from_meal_date)
-     SELECT $1, unnest($2::bigint[]), $3 ON CONFLICT DO NOTHING`,
-    [householdId, items.map((item) => item.ingredientId), fromDate],
+    `INSERT INTO on_hand_items (household_id, ingredient_id, from_meal_date, from_meal_type)
+     SELECT $1, unnest($2::bigint[]), $3, $4 ON CONFLICT DO NOTHING`,
+    [householdId, items.map((item) => item.ingredientId), from.date, from.mealType],
   );
 }
 
@@ -241,7 +242,7 @@ async function recordStatusChange(db: Db, householdId: number, meal: Omit<MealRo
   if (meal.status === 'made' && meal.recipeId) {
     await markOnHandUsed(db, householdId, { recipeId: meal.recipeId, date: meal.date });
   }
-  if (meal.status !== 'deferred') return setOnHand(db, householdId, meal.date, []);
+  if (meal.status !== 'deferred') return setOnHand(db, householdId, meal, []);
   const monday = mondayOf(meal.date);
   if (!(await isShopped(db, householdId, monday))) return;
   const restOfWeek = await listMeals(db, householdId, meal.date, addDays(monday, 6));
@@ -249,7 +250,7 @@ async function recordStatusChange(db: Db, householdId: number, meal: Omit<MealRo
     return;
   }
   const { orphans } = await loadUseUp(db, householdId, meal);
-  await setOnHand(db, householdId, meal.date, orphans);
+  await setOnHand(db, householdId, meal, orphans);
 }
 
 const withNextWeek = (date: string) => [date, addDays(date, 7)];
@@ -280,7 +281,7 @@ async function applyUseUp(db: Db, householdId: number, slot: Slot, option: UseUp
       });
     }
   }
-  await setOnHand(db, householdId, date, option.orphans);
+  await setOnHand(db, householdId, slot, option.orphans);
 }
 
 export function planRoutes() {
