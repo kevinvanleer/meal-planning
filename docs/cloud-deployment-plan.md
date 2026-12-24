@@ -10,7 +10,7 @@ Turn the `www/` prototype into an invite-only, multi-household meal planning app
 
 - **Onboarding**: pick cuisines and dietary restrictions per household member; optional free-text taste description.
 - **Recipes**: suggested recipes matching the household profile; import your own from links, screenshots, and PDFs.
-- **Weekly plan**: generated plan (Monday to Sunday) with a grocery list. Drag to rearrange, swap a slot for another suggestion, mark dates as non-cooking (date night, eating out, party).
+- **Weekly plan**: generated plan (Monday to Sunday) with a grocery list. A household chooses which meals to plan (breakfast, lunch, dinner; dinner by default), and each recipe lists the meals it suits. Drag to rearrange, swap a slot for another suggestion, mark dates as non-cooking (date night, eating out, party).
 - **Week template**: per weekday `free | pegged tag | pegged recipe | off`, plus per-date overrides. "Taco Tuesday" pegs a tag, not a recipe.
 - **Ratings**: 1 to 5 per recipe per household; drives how often a recipe is picked. `active = false` means never again.
 - **Meal status**: planned, made, deferred (carried over from the prototype).
@@ -19,7 +19,7 @@ Turn the `www/` prototype into an invite-only, multi-household meal planning app
 - **Instacart**: "Shop" button sends the week's list.
 - **Access**: invite-only. Paywall can be added later without schema change.
 
-Out of scope for v1: multiple meals per day (schema allows it, no UI), full pantry inventory, offline plan editing, public sign-up, billing.
+Out of scope for v1: snacks, per-meal servings, full pantry inventory, offline plan editing, public sign-up, billing.
 
 ## Principles
 
@@ -64,7 +64,7 @@ Cloud Run: one service, API + static frontend
 | `recipe_ingredients` | `recipe_id`, `ingredient_id`, quantity, unit, original text. |
 | `recipe_tags` | Cuisine, protein, method (crockpot, grill), effort, diet tags, each with model confidence. |
 | `import_cache` | Parsed and enriched recipe keyed by URL or content hash, shared across households. |
-| `week_templates` | Per household and weekday: `free`, `tag`, `recipe`, or `off`. |
+| `week_templates` | Per household, weekday and meal type: `free`, `tag`, `recipe`, or `off`. |
 | `meals` | `household_id`, `date`, `meal_type` (default `dinner`), `recipe_id` or off reason, status, notes, headcount. Unique on `(household_id, date, meal_type)`. |
 | `grocery_lists` | Per household and week: `shopped_at`. |
 | `grocery_list_items` | Ingredient or manual item, quantity, unit, aisle, `checked`, `checked_by`, `checked_at`, source meal dates. |
@@ -164,5 +164,6 @@ One provider behind one module. A fixture set of recipes from the prototype data
 - Deploy: `scripts/deploy.sh` (builds the image with Cloud Build, applies Terraform, enables Google sign-in on first run).
 - Infrastructure only: `scripts/tf.sh plan -var image=<current image>`.
 - Load the prototype's recipes and meals as the first household: `scripts/seed.sh`.
+- Load USDA food data and compute missing recipe nutrition: `scripts/nutrition.sh` (run after the first deploy with nutrition; safe to repeat).
 - Local development: `docker compose up -d`, then in `server/` run `npm run migrate` and `npm start` with `DATABASE_URL` and `DEV_AUTH_EMAIL` set; in `web/` run `npm run dev`.
 - Tests: `npm test` in `server/` and in `web/`.

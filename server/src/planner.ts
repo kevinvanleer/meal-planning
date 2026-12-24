@@ -1,4 +1,6 @@
 import { daysBetween, weekDates } from './dates.ts';
+import { MEAL_TYPES } from './import/types.ts';
+import type { MealType } from './import/types.ts';
 
 export type PlanningIngredient = {
   ingredientId: number | null;
@@ -14,6 +16,7 @@ export type PlanningRecipe = {
   active: boolean;
   rating: number | null;
   lastCooked: string | null;
+  mealTypes: MealType[];
   tags: { kind: string; value: string; verified: boolean }[];
   ingredients: PlanningIngredient[];
 };
@@ -34,10 +37,11 @@ export type PlannerContext = {
   rng: () => number;
 };
 
-export type PlannedSlot = { date: string; recipeId: number | null; offReason: string | null };
+export type PlannedSlot = { date: string; mealType: MealType; recipeId: number | null; offReason: string | null };
 
 type SlotRequest = {
   date: string;
+  mealType: MealType;
   slot: Exclude<TemplateSlot, { kind: 'off' }>;
   weekRecipeIds: number[];
   excludeRecipeId?: number;
@@ -126,13 +130,14 @@ function pickWeighted(
 }
 
 export function pickRecipe(context: PlannerContext, request: SlotRequest): PlanningRecipe | null {
-  const { date, slot, weekRecipeIds, excludeRecipeId } = request;
+  const { date, mealType, slot, weekRecipeIds, excludeRecipeId } = request;
   const weekRecipes = context.recipes.filter((recipe) => weekRecipeIds.includes(recipe.id));
   const eligible = context.recipes.filter(
     (recipe) =>
       recipe.active &&
       recipe.id !== excludeRecipeId &&
       !weekRecipeIds.includes(recipe.id) &&
+      recipe.mealTypes.includes(mealType) &&
       matchesSlot(recipe, slot) &&
       isSafeFor(recipe, context.members),
   );
@@ -149,25 +154,41 @@ export function pickRecipe(context: PlannerContext, request: SlotRequest): Plann
 
 export function planWeek(
   context: PlannerContext,
-  week: { monday: string; template: TemplateSlot[]; existing: { date: string; recipeId: number | null }[] },
+  week: {
+    monday: string;
+    mealTypes: MealType[];
+    template: Partial<Record<MealType, TemplateSlot[]>>;
+    existing: { date: string; mealType: MealType; recipeId: number | null }[];
+  },
 ): PlannedSlot[] {
-  const occupied = new Set(week.existing.map((meal) => meal.date));
+  const slotKey = (slot: { date: string; mealType: MealType }) => `${slot.date} ${slot.mealType}`;
+  const occupied = new Set(week.existing.map(slotKey));
   const weekRecipeIds = week.existing.flatMap((meal) => meal.recipeId ?? []);
+  const mealTypes = MEAL_TYPES.filter((mealType) => week.mealTypes.includes(mealType));
   const open = weekDates(week.monday)
-    .map((date, weekday) => ({ date, slot: week.template[weekday] ?? { kind: 'free' as const } }))
-    .filter(({ date }) => !occupied.has(date))
+    .flatMap((date, weekday) =>
+      mealTypes.map((mealType) => ({
+        date,
+        mealType,
+        slot: week.template[mealType]?.[weekday] ?? { kind: 'free' as const },
+      })),
+    )
+    .filter((slot) => !occupied.has(slotKey(slot)))
     .sort((a, b) => FILL_ORDER[a.slot.kind] - FILL_ORDER[b.slot.kind]);
 
   const planned: PlannedSlot[] = [];
-  for (const { date, slot } of open) {
+  for (const { date, mealType, slot } of open) {
     if (slot.kind === 'off') {
-      planned.push({ date, recipeId: null, offReason: slot.offReason ?? DEFAULT_OFF_REASON });
+      planned.push({ date, mealType, recipeId: null, offReason: slot.offReason ?? DEFAULT_OFF_REASON });
       continue;
     }
-    const recipe = pickRecipe(context, { date, slot, weekRecipeIds });
+    const recipe = pickRecipe(context, { date, mealType, slot, weekRecipeIds });
     if (!recipe) continue;
     weekRecipeIds.push(recipe.id);
-    planned.push({ date, recipeId: recipe.id, offReason: null });
+    planned.push({ date, mealType, recipeId: recipe.id, offReason: null });
   }
-  return planned.sort((a, b) => a.date.localeCompare(b.date));
+  return planned.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) || MEAL_TYPES.indexOf(a.mealType) - MEAL_TYPES.indexOf(b.mealType),
+  );
 }

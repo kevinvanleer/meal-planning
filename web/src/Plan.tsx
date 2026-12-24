@@ -1,13 +1,18 @@
 import { useState } from 'react';
-import type { DragEvent } from 'react';
+import type { DragEvent, ReactNode } from 'react';
 import { api, ApiError } from './api.ts';
-import { label, OFF_REASONS, shortDate, today, weekday } from './format.ts';
+import { label, MEAL_TYPES, OFF_REASONS, shortDate, today, weekday } from './format.ts';
+import { dailyAverage, dayTotal, totalFacts } from './nutrition.ts';
+import type { Total } from './nutrition.ts';
 import { RecipePicker, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
-import type { Day, Household, Meal, Recipe, UseUpOption, Week } from './types.ts';
+import type { Day, Household, Meal, MealType, Recipe, UseUpOption, Week } from './types.ts';
 import { Modal, Pending, useBusy, useLoad, WeekNav } from './ui.tsx';
 
 type Change = (work: () => Promise<unknown>) => Promise<void>;
+type Slot = { date: string; mealType: MealType };
+
+const mealPath = ({ date, mealType }: Slot, action = '') => `/meals/${date}${action}?mealType=${mealType}`;
 
 export function Plan({
   monday,
@@ -20,9 +25,16 @@ export function Plan({
 }) {
   const { data: week, error, reload } = useLoad(() => api<Week>(`/weeks/${monday}`), monday);
   const [busy, run] = useBusy();
-  const [moving, setMoving] = useState<string | null>(null);
-  const [picking, setPicking] = useState<string | null>(null);
-  const [offFor, setOffFor] = useState<string | null>(null);
+  const [moving, setMoving] = useState<Slot | null>(null);
+  const [picking, setPicking] = useState<Slot | null>(null);
+  const [offFor, setOffFor] = useState<Slot | null>(null);
+
+  const planned = week?.days.flatMap((day) => day.meals) ?? [];
+  const labelled = new Set([...household.mealTypes, ...planned.map((meal) => meal.mealType)]).size > 1;
+  const slotName = (slot: Slot) => `${weekday(slot.date)}${labelled ? ` ${slot.mealType}` : ''}`;
+  const average = dailyAverage(week?.days.map((day) => day.meals) ?? []);
+  const hasOpenSlot = (day: Day) =>
+    household.mealTypes.some((mealType) => !day.meals.some((meal) => meal.mealType === mealType));
 
   const change: Change = (work) =>
     run(async () => {
@@ -31,11 +43,12 @@ export function Plan({
     });
   const fill = async () => {
     const filled = await api<Week>(`/weeks/${monday}/generate`, 'POST');
-    if (filled.days.some((day) => !day.meal)) toast('Some days are still empty. Add more recipes to fill them.');
+    if (filled.days.some(hasOpenSlot)) toast('Some days are still empty. Add more recipes to fill them.');
   };
-  const swap = (dateA: string, dateB: string) => {
+  const swap = (from: Slot, to: Slot) => {
     setMoving(null);
-    if (dateA !== dateB) void change(() => api('/meals/swap', 'POST', { dateA, dateB }));
+    if (from.mealType !== to.mealType || from.date === to.date) return;
+    void change(() => api('/meals/swap', 'POST', { dateA: from.date, dateB: to.date, mealType: to.mealType }));
   };
 
   return (
@@ -53,55 +66,65 @@ export function Plan({
         <Pending error={error} retry={reload} />
       ) : (
         <>
-          {week.days.some((day) => !day.meal) && (
+          {week.days.some(hasOpenSlot) && (
             <button className="primary wide" disabled={busy} onClick={() => void change(fill)}>
               Fill empty days
             </button>
           )}
-          {week.days.every((day) => !day.meal) && (
+          {planned.length === 0 && (
             <p className="muted">Nothing planned yet. Fill the week, or choose a recipe for a day.</p>
           )}
           {moving && (
             <div className="notice row spread">
-              <span>Tap a day to swap with {weekday(moving)}.</span>
+              <span>Tap a day to swap with {slotName(moving)}.</span>
               <button onClick={() => setMoving(null)}>Cancel</button>
             </div>
           )}
+          {average && <small>Average day, per person: {totalFacts(average)}</small>}
           <ul className="days" aria-busy={busy}>
-            {week.days.map((day) => (
-              <DayCard
-                key={day.date}
-                day={day}
-                defaultServings={household.defaultServings}
-                moving={moving}
-                busy={busy}
-                change={change}
-                onMove={() => setMoving(day.date)}
-                onSwap={swap}
-                onPick={() => setPicking(day.date)}
-                onOff={() => setOffFor(day.date)}
-              />
+            {week.days.map(({ date, meals }) => (
+              <DayCard key={date} date={date} labelled={labelled} total={dayTotal(meals)}>
+                {MEAL_TYPES.filter(
+                  (mealType) => household.mealTypes.includes(mealType) || meals.some((meal) => meal.mealType === mealType),
+                ).map((mealType) => (
+                  <MealCard
+                    key={mealType}
+                    slot={{ date, mealType }}
+                    meal={meals.find((meal) => meal.mealType === mealType) ?? null}
+                    labelled={labelled}
+                    defaultServings={household.defaultServings}
+                    moving={moving}
+                    busy={busy}
+                    change={change}
+                    onMove={() => setMoving({ date, mealType })}
+                    onSwap={swap}
+                    onPick={() => setPicking({ date, mealType })}
+                    onOff={() => setOffFor({ date, mealType })}
+                  />
+                ))}
+              </DayCard>
             ))}
           </ul>
         </>
       )}
       {picking && (
         <RecipePicker
-          title={`Recipe for ${weekday(picking)}`}
+          title={`Recipe for ${slotName(picking)}`}
+          mealType={picking.mealType}
           onClose={() => setPicking(null)}
           onPick={(recipe: Recipe) => {
             setPicking(null);
-            void change(() => api(`/meals/${picking}`, 'PUT', { recipeId: recipe.id }));
+            void change(() => api(mealPath(picking), 'PUT', { recipeId: recipe.id }));
           }}
         />
       )}
       {offFor && (
         <OffDialog
-          date={offFor}
+          date={offFor.date}
           onClose={() => setOffFor(null)}
           onChoose={(offReason) => {
             setOffFor(null);
-            void change(() => api(`/meals/${offFor}`, 'PUT', { offReason }));
+            void change(() => api(mealPath(offFor), 'PUT', { offReason }));
           }}
         />
       )}
@@ -109,8 +132,45 @@ export function Plan({
   );
 }
 
+const dayClass = (date: string) => `card day${date === today() ? ' today' : ''}`;
+
+function DayHeading({ date }: { date: string }) {
+  return (
+    <h2>
+      {weekday(date)} <span className="muted">{shortDate(date)}</span>
+    </h2>
+  );
+}
+
+function PerPerson({ total }: { total: Total | null }) {
+  return total && <small>{totalFacts(total)}</small>;
+}
+
 function DayCard({
-  day: { date, meal },
+  date,
+  labelled,
+  total,
+  children,
+}: {
+  date: string;
+  labelled: boolean;
+  total: Total | null;
+  children: ReactNode;
+}) {
+  if (!labelled) return children;
+  return (
+    <li className={dayClass(date)}>
+      <DayHeading date={date} />
+      <PerPerson total={total} />
+      {children}
+    </li>
+  );
+}
+
+function MealCard({
+  slot,
+  meal,
+  labelled,
   defaultServings,
   moving,
   busy,
@@ -120,31 +180,38 @@ function DayCard({
   onPick,
   onOff,
 }: {
-  day: Day;
+  slot: Slot;
+  meal: Meal | null;
+  labelled: boolean;
   defaultServings: number;
-  moving: string | null;
+  moving: Slot | null;
   busy: boolean;
   change: Change;
   onMove: () => void;
-  onSwap: (dateA: string, dateB: string) => void;
+  onSwap: (from: Slot, to: Slot) => void;
   onPick: () => void;
   onOff: () => void;
 }) {
   const [over, setOver] = useState(false);
+  const { date, mealType } = slot;
   const recipe = meal?.recipe;
-  const put = (body: object) => void change(() => api(`/meals/${date}`, 'PUT', body));
+  const put = (body: object) => void change(() => api(mealPath(slot), 'PUT', body));
   const drop = (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
     const from = event.dataTransfer.getData('text/cumin-date');
-    if (from) onSwap(from, date);
+    if (from) onSwap({ date: from, mealType: event.dataTransfer.getData('text/cumin-meal') as MealType }, slot);
   };
+  const Card = labelled ? 'section' : 'li';
 
   return (
-    <li
-      className={`card day${date === today() ? ' today' : ''}${over ? ' over' : ''}${meal?.status === 'made' ? ' done' : ''}`}
+    <Card
+      className={`${labelled ? 'meal' : dayClass(date)}${over ? ' over' : ''}${meal?.status === 'made' ? ' done' : ''}`}
       draggable={Boolean(meal)}
-      onDragStart={(event) => event.dataTransfer.setData('text/cumin-date', date)}
+      onDragStart={(event) => {
+        event.dataTransfer.setData('text/cumin-date', date);
+        event.dataTransfer.setData('text/cumin-meal', mealType);
+      }}
       onDragOver={(event) => {
         event.preventDefault();
         setOver(true);
@@ -153,9 +220,7 @@ function DayCard({
       onDrop={drop}
     >
       <div className="row spread">
-        <h2>
-          {weekday(date)} <span className="muted">{shortDate(date)}</span>
-        </h2>
+        {labelled ? <h3>{label(mealType)}</h3> : <DayHeading date={date} />}
         {meal && recipe && <span className={`badge ${meal.status}`}>{meal.status === 'deferred' ? 'Skipped' : label(meal.status)}</span>}
       </div>
       {recipe ? (
@@ -172,15 +237,18 @@ function DayCard({
               </span>
             )}
           </p>
+          {!labelled && <PerPerson total={dayTotal([meal])} />}
           {!recipe.completeMeal && <span className="badge warn">Needs a veggie side</span>}
         </>
       ) : (
         <p className={meal ? 'dish' : 'muted'}>{meal?.offReason ?? 'Nothing planned'}</p>
       )}
       {moving ? (
-        <button className="primary wide" disabled={moving === date} onClick={() => onSwap(moving, date)}>
-          {moving === date ? 'Moving this one' : 'Swap here'}
-        </button>
+        moving.mealType === mealType && (
+          <button className="primary wide" disabled={moving.date === date} onClick={() => onSwap(moving, slot)}>
+            {moving.date === date ? 'Moving this one' : 'Swap here'}
+          </button>
+        )
       ) : (
         <div className="actions">
           {!meal && (
@@ -198,7 +266,7 @@ function DayCard({
               <button disabled={busy} onClick={() => put({ status: 'made' })}>
                 Made it
               </button>
-              <button disabled={busy} onClick={() => void change(() => api(`/meals/${date}/repick`, 'POST'))}>
+              <button disabled={busy} onClick={() => void change(() => api(mealPath(slot, '/repick'), 'POST'))}>
                 Suggest another
               </button>
             </>
@@ -214,15 +282,15 @@ function DayCard({
               <button onClick={onMove}>Move to another day</button>
               <button onClick={onPick}>Choose recipe</button>
               <button onClick={onOff}>Not cooking</button>
-              <button className="danger" onClick={() => void change(() => api(`/meals/${date}`, 'DELETE'))}>
-                Clear day
+              <button className="danger" onClick={() => void change(() => api(mealPath(slot), 'DELETE'))}>
+                {labelled ? 'Clear meal' : 'Clear day'}
               </button>
             </More>
           )}
         </div>
       )}
-      {recipe && meal.status === 'deferred' && <UseUp date={date} recipeName={recipe.name} change={change} />}
-    </li>
+      {recipe && meal.status === 'deferred' && <UseUp slot={slot} recipeName={recipe.name} change={change} />}
+    </Card>
   );
 }
 
@@ -303,11 +371,12 @@ function describe(option: UseUpOption, date: string, recipeName: string, names: 
   return 'Leave the plan and use what you can next week';
 }
 
-function UseUp({ date, recipeName, change }: { date: string; recipeName: string; change: Change }) {
+function UseUp({ slot, recipeName, change }: { slot: Slot; recipeName: string; change: Change }) {
+  const { date } = slot;
   const { data, error, reload } = useLoad(async () => {
     try {
       const [{ options }, { recipes }] = await Promise.all([
-        api<{ options: UseUpOption[] }>(`/meals/${date}/use-up`),
+        api<{ options: UseUpOption[] }>(mealPath(slot, '/use-up')),
         api<{ recipes: Recipe[] }>('/recipes'),
       ]);
       return { options, names: new Map(recipes.map((recipe) => [recipe.id, recipe.name])) };
@@ -315,7 +384,7 @@ function UseUp({ date, recipeName, change }: { date: string; recipeName: string;
       if (failure instanceof ApiError && failure.code === 'week_not_shopped') return { options: null, names: new Map<number, string>() };
       throw failure;
     }
-  }, `${date}:${recipeName}`);
+  }, `${date}:${slot.mealType}:${recipeName}`);
 
   return (
     <section className="use-up">
@@ -336,7 +405,7 @@ function UseUp({ date, recipeName, change }: { date: string; recipeName: string;
             <button
               onClick={() =>
                 void change(async () => {
-                  await api(`/meals/${date}/use-up/apply`, 'POST', {
+                  await api(mealPath(slot, '/use-up/apply'), 'POST', {
                     type: option.type,
                     ...('date' in option && { date: option.date }),
                     ...(option.type === 'recipe' && { recipeId: option.recipeId }),

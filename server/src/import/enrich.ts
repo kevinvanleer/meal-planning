@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ImportError } from './errors.ts';
 import { parseIngredient } from './ingredient.ts';
 import { askStructured } from './model.ts';
-import { AISLES, ALLERGENS } from './types.ts';
+import { AISLES, ALLERGENS, MEAL_TYPES } from './types.ts';
 import type { Allergen, ParsedRecipe, RawRecipe, RecipeTag } from './types.ts';
 
 const METHODS = ['crockpot', 'grill', 'oven', 'stovetop', 'sheet_pan', 'instant_pot', 'no_cook'] as const;
@@ -30,6 +30,7 @@ export const answerFields = {
   effort: answer(z.enum(['1', '2', '3', '4', '5'])),
   diet: z.array(answer(z.enum(['vegetarian', 'vegan']))),
   completeMeal: answer(z.boolean()),
+  mealTypes: z.array(z.enum(MEAL_TYPES)).min(1),
 };
 
 export type Answers = z.infer<z.ZodObject<typeof answerFields>>;
@@ -61,6 +62,7 @@ export const ANSWER_INSTRUCTIONS = [
   '- effort: "1" (trivial) to "5" (involved).',
   '- diet: only the diet tags that hold, possibly none.',
   '- completeMeal: true if the dish already includes a vegetable component.',
+  '- mealTypes: a plain list, without a confidence, of every meal the dish suits out of breakfast, lunch and dinner. At least one.',
 ];
 
 function prompt(raw: RawRecipe): string {
@@ -116,6 +118,7 @@ export function assemble(raw: RawRecipe, answers: Answers): ParsedRecipe {
     prepSteps: raw.prepSteps,
     tips: raw.tips,
     completeMeal: answers.completeMeal.value,
+    mealTypes: MEAL_TYPES.filter((mealType) => answers.mealTypes.includes(mealType)),
     ingredients,
     tags: [
       ...answers.cuisine.map((item) => tag('cuisine', item)),

@@ -4,6 +4,8 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { weekdayIndex } from './dates.ts';
 import { ImportError } from './import/index.ts';
+import { MEAL_TYPES } from './import/types.ts';
+import type { MealType } from './import/types.ts';
 
 export type User = {
   id: number;
@@ -21,6 +23,12 @@ export const dateSchema = z.iso
   .date()
   .refine((date) => date >= FIRST_DATE && date <= LAST_DATE, `must be between ${FIRST_DATE} and ${LAST_DATE}`);
 export const mondaySchema = dateSchema.refine((date) => weekdayIndex(date) === 0, 'must be a Monday');
+export const mealTypeSchema = z.enum(MEAL_TYPES).default('dinner');
+export const mealTypesSchema = z
+  .array(z.enum(MEAL_TYPES))
+  .min(1)
+  .max(MEAL_TYPES.length)
+  .transform((values) => MEAL_TYPES.filter((mealType) => values.includes(mealType)));
 export const idSchema = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 
 export function fail(status: ContentfulStatusCode, error: string, details: object = {}): never {
@@ -55,6 +63,10 @@ export async function readBody<T extends z.ZodType>(c: Context, schema: T): Prom
 
 export function readParam<T extends z.ZodType>(c: Context, name: string, schema: T): z.output<T> {
   return validate(schema, c.req.param(name));
+}
+
+export function readMealType(c: Context): MealType {
+  return validate(mealTypeSchema, c.req.query('mealType'));
 }
 
 function withStorableText<T>(value: T): T {

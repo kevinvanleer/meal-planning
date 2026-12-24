@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { Admin } from './Admin.tsx';
 import { api } from './api.ts';
 import { authEnabled } from './auth.ts';
-import { CUISINES, label, METHODS, OFF_REASONS, weekdayName } from './format.ts';
+import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, weekdayName } from './format.ts';
 import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
 import { RecipePicker } from './RecipePicker.tsx';
 import { attempt } from './toast.ts';
-import type { Account, Household, Recipe, TemplateDay } from './types.ts';
+import type { Account, Household, MealType, Recipe, TemplateDay } from './types.ts';
 import { Chips, Pending, useBusy, useLoad } from './ui.tsx';
 
 export function Settings({ account, reload, onSignOut }: { account: Account; reload: () => unknown; onSignOut: () => void }) {
@@ -34,7 +34,7 @@ export function Settings({ account, reload, onSignOut }: { account: Account; rel
         <NewMember add={(draft) => change(() => api('/members', 'POST', draft))} />
       </section>
       <Tastes household={account.household!} change={change} />
-      <Template />
+      <Template mealTypes={account.household!.mealTypes} />
       <Pantry />
       <Invites ownEmail={account.user.email} />
       {authEnabled ? (
@@ -57,12 +57,13 @@ type Change = (work: () => Promise<unknown>) => Promise<boolean>;
 function HouseholdForm({ household, change }: { household: Household; change: Change }) {
   const [name, setName] = useState(household.name);
   const [servings, setServings] = useState(household.defaultServings);
+  const [mealTypes, setMealTypes] = useState(household.mealTypes);
   return (
     <form
       className="card"
       onSubmit={(event) => {
         event.preventDefault();
-        void change(() => api('/household', 'PATCH', { name: name.trim(), defaultServings: servings }));
+        void change(() => api('/household', 'PATCH', { name: name.trim(), defaultServings: servings, mealTypes }));
       }}
     >
       <h2>Household</h2>
@@ -74,6 +75,24 @@ function HouseholdForm({ household, change }: { household: Household; change: Ch
         Servings per meal
         <input type="number" min={1} max={50} required value={servings} onChange={(event) => setServings(Number(event.target.value))} />
       </label>
+      <fieldset>
+        <legend>Meals to plan</legend>
+        {MEAL_TYPES.map((mealType) => (
+          <label key={mealType} className="toggle">
+            <input
+              type="checkbox"
+              checked={mealTypes.includes(mealType)}
+              disabled={mealTypes.length === 1 && mealTypes[0] === mealType}
+              onChange={(event) =>
+                setMealTypes(
+                  MEAL_TYPES.filter((option) => (option === mealType ? event.target.checked : mealTypes.includes(option))),
+                )
+              }
+            />
+            {label(mealType)}
+          </label>
+        ))}
+      </fieldset>
       <button>Save</button>
     </form>
   );
@@ -125,19 +144,20 @@ function Tastes({ household, change }: { household: Household; change: Change })
   );
 }
 
-function Template() {
+function Template({ mealTypes }: { mealTypes: MealType[] }) {
   const { data, error, reload } = useLoad(async () => {
-    const [{ days }, { recipes }] = await Promise.all([
-      api<{ days: TemplateDay[] }>('/template'),
+    const [templates, { recipes }] = await Promise.all([
+      Promise.all(mealTypes.map((mealType) => api<{ days: TemplateDay[] }>(`/template?mealType=${mealType}`))),
       api<{ recipes: Recipe[] }>('/recipes'),
     ]);
-    return { days, recipes };
-  }, 'template');
-  const [picking, setPicking] = useState<number | null>(null);
+    return { days: templates.flatMap(({ days }) => days), recipes };
+  }, `template:${mealTypes.join()}`);
+  const [picking, setPicking] = useState<TemplateDay | null>(null);
   const [busy, run] = useBusy();
-  const save = (weekday: number, body: object) =>
+  const labelled = mealTypes.length > 1;
+  const save = ({ weekday, mealType }: TemplateDay, body: object) =>
     run(async () => {
-      await attempt(() => api(`/template/${weekday}`, 'PUT', body));
+      await attempt(() => api(`/template/${weekday}?mealType=${mealType}`, 'PUT', body));
       await reload();
     });
 
@@ -156,13 +176,13 @@ function Template() {
     );
   };
 
-  const choose = (weekday: number, value: string) => {
-    if (value === 'free') void save(weekday, { kind: 'free' });
-    else if (value === 'off') void save(weekday, { kind: 'off', offReason: OFF_REASONS[0] });
-    else if (value === 'recipe') setPicking(weekday);
+  const choose = (day: TemplateDay, value: string) => {
+    if (value === 'free') void save(day, { kind: 'free' });
+    else if (value === 'off') void save(day, { kind: 'off', offReason: OFF_REASONS[0] });
+    else if (value === 'recipe') setPicking(day);
     else {
       const [tagKind, tagValue] = value.split(':');
-      void save(weekday, { kind: 'tag', tagKind, tagValue });
+      void save(day, { kind: 'tag', tagKind, tagValue });
     }
   };
 
@@ -178,10 +198,11 @@ function Template() {
           const value = day.kind === 'tag' ? `${day.tagKind}:${day.tagValue}` : day.kind;
           const options = tagOptions();
           return (
-            <div key={day.weekday} className="template-day">
+            <div key={`${day.mealType}:${day.weekday}`} className="template-day">
+              {labelled && day.weekday === 0 && <h3>{label(day.mealType)}</h3>}
               <label>
                 {weekdayName(day.weekday)}
-                <select value={value} disabled={busy} onChange={(event) => choose(day.weekday, event.target.value)}>
+                <select value={value} disabled={busy} onChange={(event) => choose(day, event.target.value)}>
                   <option value="free">Anything</option>
                   <option value="recipe">{pinned ? pinned.name : 'A specific recipe…'}</option>
                   <option value="off">Not cooking</option>
@@ -195,7 +216,7 @@ function Template() {
                 </select>
               </label>
               {day.kind === 'recipe' && (
-                <button className="link" onClick={() => setPicking(day.weekday)}>
+                <button className="link" onClick={() => setPicking(day)}>
                   Change recipe
                 </button>
               )}
@@ -209,7 +230,7 @@ function Template() {
                     list="off-reasons"
                     onBlur={(event) => {
                       const offReason = event.target.value.trim() || null;
-                      if (offReason !== day.offReason) void save(day.weekday, { kind: 'off', offReason });
+                      if (offReason !== day.offReason) void save(day, { kind: 'off', offReason });
                     }}
                   />
                 </label>
@@ -225,7 +246,8 @@ function Template() {
       </datalist>
       {picking !== null && (
         <RecipePicker
-          title={`Every ${weekdayName(picking)}`}
+          title={`Every ${weekdayName(picking.weekday)}${labelled ? ` ${picking.mealType}` : ''}`}
+          mealType={picking.mealType}
           onClose={() => setPicking(null)}
           onPick={(recipe) => {
             setPicking(null);

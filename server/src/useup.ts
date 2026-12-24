@@ -1,8 +1,11 @@
 import { addDays, weekDates, mondayOf } from './dates.ts';
+import { MEAL_TYPES } from './import/types.ts';
+import type { MealType } from './import/types.ts';
 import type { PlanningRecipe } from './planner.ts';
 
 export type UseUpMeal = {
   date: string;
+  mealType: MealType;
   recipeId: number | null;
   status: 'planned' | 'made' | 'deferred';
 };
@@ -21,6 +24,7 @@ export type UseUpOption = Outcome &
 
 export type UseUpInput = {
   deferredDate: string;
+  deferredMealType: MealType;
   weekMeals: UseUpMeal[];
   nextWeekOccupiedDates: string[];
   recipes: PlanningRecipe[];
@@ -29,6 +33,13 @@ export type UseUpInput = {
 };
 
 const MAX_RECIPE_OPTIONS = 3;
+
+type Slot = { date: string; mealType: MealType };
+
+export function isLaterSlot(slot: Slot, than: Slot): boolean {
+  if (slot.date !== than.date) return slot.date > than.date;
+  return MEAL_TYPES.indexOf(slot.mealType) > MEAL_TYPES.indexOf(than.mealType);
+}
 
 function requiredPerishables(recipe: PlanningRecipe): Perishable[] {
   return recipe.ingredients.flatMap(({ ingredientId, name, perishable, optional }) =>
@@ -47,16 +58,19 @@ function byWaste(a: Outcome, b: Outcome): number {
 }
 
 export function rankUseUpOptions(input: UseUpInput): { orphans: Perishable[]; options: UseUpOption[] } {
-  const { deferredDate, weekMeals, recipes } = input;
+  const { deferredDate, deferredMealType, weekMeals, recipes } = input;
   const recipeById = new Map(recipes.map((recipe) => [recipe.id, recipe]));
-  const deferredMeal = weekMeals.find((meal) => meal.date === deferredDate);
+  const deferredSlot = { date: deferredDate, mealType: deferredMealType };
+  const deferredMeal = weekMeals.find(
+    (meal) => meal.date === deferredDate && meal.mealType === deferredMealType,
+  );
   const deferred = recipeById.get(deferredMeal?.recipeId ?? -1);
   if (!deferred) return { orphans: [], options: [] };
 
   const remaining = weekMeals.flatMap((meal) => {
     const recipe = recipeById.get(meal.recipeId ?? -1);
-    return meal.date > deferredDate && meal.status === 'planned' && recipe
-      ? [{ date: meal.date, recipe }]
+    return isLaterSlot(meal, deferredSlot) && meal.status === 'planned' && recipe
+      ? [{ date: meal.date, mealType: meal.mealType, recipe }]
       : [];
   });
   const remainingRecipes = remaining.map(({ recipe }) => recipe);
@@ -67,7 +81,9 @@ export function rankUseUpOptions(input: UseUpInput): { orphans: Perishable[]; op
   };
   const orphans = orphansGiven(remainingRecipes);
 
-  const occupied = new Set(weekMeals.map((meal) => meal.date));
+  const occupied = new Set(
+    weekMeals.filter((meal) => meal.mealType === deferredMealType).map((meal) => meal.date),
+  );
   const openNights = weekDates(mondayOf(deferredDate)).filter(
     (date) => date > deferredDate && !occupied.has(date),
   );
@@ -79,7 +95,10 @@ export function rankUseUpOptions(input: UseUpInput): { orphans: Perishable[]; op
   }));
 
   const replaceable = remaining
-    .filter(({ date }) => !input.nextWeekOccupiedDates.includes(addDays(date, 7)))
+    .filter(
+      ({ date, mealType }) =>
+        mealType === deferredMealType && !input.nextWeekOccupiedDates.includes(addDays(date, 7)),
+    )
     .sort((a, b) => requiredPerishables(a.recipe).length - requiredPerishables(b.recipe).length)[0];
   const replacements: UseUpOption[] = replaceable
     ? [

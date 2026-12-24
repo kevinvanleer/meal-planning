@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
-import { label, shortDate } from './format.ts';
-import { tagSummary } from './RecipePicker.tsx';
+import { label, MEAL_TYPES, shortDate } from './format.ts';
+import { caloriesLabel, isPartialEstimate, servingFacts, usableNutrition } from './nutrition.ts';
+import { quickFacts, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
-import type { Recipe, RecipeDetail, Tag } from './types.ts';
-import { Modal, Pending, useBusy, useLoad } from './ui.tsx';
+import type { MealType, Recipe, RecipeDetail, Tag } from './types.ts';
+import { Chips, Modal, Pending, useBusy, useLoad } from './ui.tsx';
 
 const open = (id: number) => {
   window.location.hash = `recipes/${id}`;
@@ -40,7 +41,7 @@ export function Recipes() {
             <a className="recipe-row" href={`#recipes/${recipe.id}`}>
               <span className="dish">{recipe.name}</span>
               {recipe.generated && <GeneratedBadge />}
-              <span className="muted">{tagSummary(recipe)}</span>
+              <span className="muted">{quickFacts(recipe)}</span>
               <span className="muted">
                 {recipe.rating && <span className="stars">{'★'.repeat(recipe.rating)} </span>}
                 {recipe.lastCooked ? `Last cooked ${shortDate(recipe.lastCooked)}` : 'Not cooked yet'}
@@ -225,6 +226,7 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
             <p className="muted">
               {[
                 tagSummary(recipe),
+                caloriesLabel(recipe),
                 `${recipe.households} ${recipe.households === 1 ? 'family' : 'families'}`,
                 recipe.rating && `★ ${Math.round(recipe.rating * 10) / 10} average`,
               ]
@@ -320,6 +322,7 @@ export function RecipeView({ id }: { id: number }) {
   const vouched = recipe.tags.some((tag) => tag.kind === 'diet' && tag.value === 'household_ok' && tag.verified);
   const tags = recipe.tags.filter((tag) => tag.value !== 'household_ok');
   const allergens = tags.filter((tag) => tag.kind === 'allergen');
+  const perServing = usableNutrition(recipe);
 
   const remove = (tag: Tag) => {
     if (window.confirm(`Remove the ${label(tag.value)} tag?`)) void patch({ removeTag: { kind: tag.kind, value: tag.value } });
@@ -362,6 +365,17 @@ export function RecipeView({ id }: { id: number }) {
           </button>
         ))}
       </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Good for</legend>
+        <Chips
+          options={[...MEAL_TYPES]}
+          selected={recipe.mealTypes}
+          format={label}
+          onChange={(mealTypes) => {
+            if (mealTypes.length > 0) void patch({ mealTypes: mealTypes as MealType[] });
+          }}
+        />
+      </fieldset>
       <section className="card">
         <label className="toggle">
           <input type="checkbox" checked={recipe.shared} disabled={busy} onChange={(event) => void patch({ shared: event.target.checked })} />
@@ -402,6 +416,18 @@ export function RecipeView({ id }: { id: number }) {
           </ul>
         </section>
       )}
+      <section>
+        <h2>Per serving</h2>
+        {perServing ? (
+          <>
+            <p>{servingFacts(perServing)}</p>
+            {isPartialEstimate(recipe) && <p className="muted">Partial estimate: some ingredients couldn't be matched.</p>}
+            <small>Nutrition estimated from USDA FoodData Central.</small>
+          </>
+        ) : (
+          <p className="muted">Nutrition not available yet.</p>
+        )}
+      </section>
       <section>
         <h2>Ingredients</h2>
         <ul>

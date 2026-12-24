@@ -12,13 +12,25 @@ const FULL_OVERLAP = recipe(4, { ingredients: [perishable(1), perishable(2), ing
 const PARTIAL_OVERLAP = recipe(5, { ingredients: [perishable(1)] });
 const UNRELATED = recipe(6, { ingredients: [ingredient(30)] });
 
-const planned = (date: string, recipeId: number | null): UseUpMeal => ({ date, recipeId, status: 'planned' });
+const planned = (date: string, recipeId: number | null, mealType: UseUpMeal['mealType'] = 'dinner'): UseUpMeal => ({
+  date,
+  mealType,
+  recipeId,
+  status: 'planned',
+});
+const deferred = (mealType: UseUpMeal['mealType'] = 'dinner'): UseUpMeal => ({
+  date: '2027-01-08',
+  mealType,
+  recipeId: 1,
+  status: 'deferred',
+});
 
 function input(overrides: Partial<UseUpInput> = {}): UseUpInput {
   return {
     deferredDate: '2027-01-08',
+    deferredMealType: 'dinner',
     weekMeals: [
-      { date: '2027-01-08', recipeId: 1, status: 'deferred' },
+      deferred(),
       planned('2027-01-09', 2),
       planned('2027-01-10', 3),
     ],
@@ -48,7 +60,7 @@ describe('rankUseUpOptions', () => {
   it('puts an open night first and never offers an off night', () => {
     const result = rankUseUpOptions(
       input({
-        weekMeals: [{ date: '2027-01-08', recipeId: 1, status: 'deferred' }, planned('2027-01-09', null)],
+        weekMeals: [deferred(), planned('2027-01-09', null)],
       }),
     );
     assert.deepEqual(
@@ -76,5 +88,28 @@ describe('rankUseUpOptions', () => {
     assert.deepEqual(result.orphans.map((item) => item.ingredientId), [2]);
     const alternative = result.options.find((option) => option.type === 'recipe');
     assert.deepEqual(alternative?.extraIngredients, ['ingredient 21']);
+  });
+
+  it('counts every later meal, the same day included, and only moves within its own meal', () => {
+    const shares = recipe(2, { ingredients: [perishable(1)] });
+    const result = rankUseUpOptions(
+      input({
+        deferredMealType: 'lunch',
+        weekMeals: [
+          planned('2027-01-08', 4, 'breakfast'),
+          deferred('lunch'),
+          planned('2027-01-08', 2, 'dinner'),
+          planned('2027-01-09', 3, 'lunch'),
+          planned('2027-01-10', 6, 'dinner'),
+        ],
+        recipes: [DEFERRED, shares, HEAVY, FULL_OVERLAP, UNRELATED],
+        suggestibleRecipeIds: [],
+      }),
+    );
+    assert.deepEqual(result.orphans.map((item) => item.ingredientId), [2]);
+    assert.deepEqual(
+      result.options.map((option) => [option.type, 'date' in option ? option.date : null]),
+      [['move', '2027-01-10'], ['carry_over', null], ['replace', '2027-01-09']],
+    );
   });
 });

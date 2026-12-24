@@ -25,6 +25,7 @@ export const AISLES = [
   'beverages',
   'other',
 ];
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner'] as const;
 export const OFF_REASONS = ['Eating out', 'Date night', 'Party', 'Leftovers'];
 
 export function label(value: string): string {

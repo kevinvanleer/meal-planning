@@ -1,5 +1,6 @@
 import type { Db } from './db.ts';
-import type { ParsedIngredient, ParsedRecipe } from './import/types.ts';
+import type { MealType, ParsedIngredient, ParsedRecipe } from './import/types.ts';
+import type { Nutrition } from './nutrition/compute.ts';
 import type { PlanningRecipe } from './planner.ts';
 
 export type RecipeSummary = {
@@ -10,9 +11,11 @@ export type RecipeSummary = {
   rating: number | null;
   active: boolean;
   completeMeal: boolean;
+  mealTypes: MealType[];
   shared: boolean;
   generated: boolean;
   lastCooked: string | null;
+  nutrition: Nutrition | null;
   tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
 };
 
@@ -35,7 +38,7 @@ export type RecipeDetail = RecipeSummary & {
 
 const SUMMARY_COLUMNS = `
   r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated,
-  r.complete_meal AS "completeMeal",
+  r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes", r.nutrition,
   (SELECT max(m.date) FROM meals m
     WHERE m.recipe_id = r.id
       AND (m.status = 'made' OR (m.status = 'planned' AND m.date < CURRENT_DATE))) AS "lastCooked",
@@ -144,8 +147,8 @@ export async function saveRecipe(
   { shared = false, generated = false } = {},
 ): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared, generated)
-     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared, generated, meal_types)
+     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10, $11
      FROM households h WHERE h.id = $1
      RETURNING id`,
     [
@@ -159,6 +162,7 @@ export async function saveRecipe(
       parsed.completeMeal,
       shared,
       generated,
+      parsed.mealTypes,
     ],
   );
   const recipeId = rows[0]!.id;

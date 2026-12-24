@@ -25,6 +25,9 @@ export const ALLERGENS = [
 ] as const;
 export type Allergen = (typeof ALLERGENS)[number];
 
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner'] as const;
+export type MealType = (typeof MEAL_TYPES)[number];
+
 export const TAG_KINDS = ['cuisine', 'protein', 'method', 'effort', 'diet', 'allergen'] as const;
 export type TagKind = (typeof TAG_KINDS)[number];
 
@@ -49,6 +52,7 @@ export type ParsedRecipe = {
   prepSteps: string[];
   tips: string[];
   completeMeal: boolean;
+  mealTypes: MealType[];
   ingredients: ParsedIngredient[];
   tags: RecipeTag[];
   usedLlm: boolean;

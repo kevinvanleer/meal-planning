@@ -4,11 +4,12 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
 import { syncGroceryLists } from '../grocery.ts';
-import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
+import { callImporter, fail, idSchema, mealTypesSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
 import { TAG_KINDS } from '../import/types.ts';
-import type { HouseholdProfile, Importer, ParsedRecipe } from '../import/types.ts';
+import type { HouseholdProfile, Importer, MealType, ParsedRecipe } from '../import/types.ts';
+import { updateRecipeNutrition } from '../nutrition/index.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
@@ -17,6 +18,9 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const UPLOAD_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf'];
 const TRACKING_PARAMETER = /^(utm_.*|fbclid|gclid)$/;
 const UNIQUE_VIOLATION = '23505';
+const MEAL_TYPES_BEFORE_ENRICHMENT: MealType[] = ['dinner'];
+
+type CachedRecipe = Omit<ParsedRecipe, 'mealTypes'> & { mealTypes?: MealType[] };
 
 const recipeName = z.string().trim().min(1).max(200);
 const tagSchema = z.object({
@@ -35,6 +39,7 @@ const recipePatch = z.object({
   active: z.boolean().optional(),
   completeMeal: z.boolean().optional(),
   shared: z.boolean().optional(),
+  mealTypes: mealTypesSchema.optional(),
   verifyTag: tagSchema.optional(),
   removeTag: tagSchema.optional(),
   householdOk: z.boolean().optional(),
@@ -52,16 +57,27 @@ export function normalizeUrl(input: string): string {
   return url.href;
 }
 
+async function presentSaved(householdId: number, recipeId: number) {
+  try {
+    await updateRecipeNutrition(pool, recipeId);
+  } catch (error) {
+    console.error(error);
+  }
+  return getRecipe(pool, householdId, recipeId);
+}
+
 async function importRecipe(
   householdId: number,
   source: { kind: 'url' | 'file'; cacheKey: string; load: () => Promise<ParsedRecipe> },
 ) {
   const logId = await reserveImport(householdId, source.kind);
-  const cached = await pool.query<{ payload: ParsedRecipe }>('SELECT payload FROM import_cache WHERE key = $1', [
+  const cached = await pool.query<{ payload: CachedRecipe }>('SELECT payload FROM import_cache WHERE key = $1', [
     source.cacheKey,
   ]);
   const hit = cached.rows[0]?.payload;
-  const parsed = hit ?? (await callImporter(source.load));
+  const parsed = hit
+    ? { mealTypes: MEAL_TYPES_BEFORE_ENRICHMENT, ...hit }
+    : await callImporter(source.load);
   const recipeId = await tx(async (client) => {
     await lockHousehold(client, householdId);
     await client.query('UPDATE import_log SET used_llm = $2 WHERE id = $1', [logId, !hit && parsed.usedLlm]);
@@ -71,7 +87,7 @@ async function importRecipe(
     ]);
     return saveRecipe(client, householdId, parsed, { shared: source.kind === 'url' });
   });
-  return getRecipe(pool, householdId, recipeId);
+  return presentSaved(householdId, recipeId);
 }
 
 async function loadProfile(householdId: number): Promise<HouseholdProfile> {
@@ -121,7 +137,7 @@ export function recipeRoutes(importer: Importer) {
       if (owned.includes(recipeIdentity(source))) fail(409, 'already_added');
       return copyRecipe(client, householdId, source);
     });
-    return c.json(await getRecipe(pool, householdId, copyId), 201);
+    return c.json(await presentSaved(householdId, copyId), 201);
   });
 
   app.get('/recipes/:id', async (c) => {
@@ -141,7 +157,7 @@ export function recipeRoutes(importer: Importer) {
       await lockHousehold(client, householdId);
       return saveRecipe(client, householdId, { ...enriched, name: body.name, servings: body.servings });
     });
-    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+    return c.json(await presentSaved(householdId, recipeId), 201);
   });
 
   app.post('/recipes/generate', async (c) => {
@@ -155,7 +171,7 @@ export function recipeRoutes(importer: Importer) {
       const recipe = { ...written, sourceUrl: null };
       return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
-    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+    return c.json(await presentSaved(householdId, recipeId), 201);
   });
 
   app.patch('/recipes/:id', async (c) => {
@@ -168,9 +184,19 @@ export function recipeRoutes(importer: Importer) {
           `UPDATE recipes SET name = COALESCE($3, name), active = COALESCE($4, active),
              complete_meal = COALESCE($5, complete_meal),
              rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END,
-             shared = COALESCE($8, shared)
+             shared = COALESCE($8, shared), meal_types = COALESCE($9, meal_types)
            WHERE id = $1 AND household_id = $2`,
-          [id, householdId, body.name, body.active, body.completeMeal, rating !== undefined, rating, body.shared],
+          [
+            id,
+            householdId,
+            body.name,
+            body.active,
+            body.completeMeal,
+            rating !== undefined,
+            rating,
+            body.shared,
+            body.mealTypes,
+          ],
         )
         .catch((error: { code?: string }) => {
           if (error.code === UNIQUE_VIOLATION) fail(409, 'name_taken');
