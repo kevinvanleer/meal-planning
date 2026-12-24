@@ -333,6 +333,112 @@ describe('recipes and imports', () => {
   });
 });
 
+describe('shared recipes', () => {
+  const FRIEND = 'friend@example.com';
+  const listed = async (email: string) => (await ok(email, 'GET', '/recipes/shared')).recipes;
+  const share = async (email: string, name: string, lines: string[]) => {
+    const id = await addRecipe(email, name, lines);
+    await ok(email, 'PATCH', `/recipes/${id}`, { shared: true });
+    return id;
+  };
+  const joinFriend = async () => {
+    await pool.query('INSERT INTO invites (email) VALUES ($1)', [FRIEND]);
+    await ok(FRIEND, 'POST', '/household', { name: 'Friends' });
+  };
+
+  it('shares link imports by default and keeps manual and file recipes private', async () => {
+    const linked = await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' });
+    const uploaded = await send(DAD, 'POST', '/imports/file', new Uint8Array([1]), { 'Content-Type': 'image/png' });
+    const manual = await ok(DAD, 'GET', `/recipes/${await addRecipe(DAD, 'Stew', ['1 lb beef'])}`);
+    const { shared } = (await uploaded.json()) as { shared: boolean };
+    assert.deepEqual([linked.shared, shared, manual.shared], [true, false, false]);
+  });
+
+  it('never lists or copies a private, unshared or own recipe', async () => {
+    const id = await addRecipe(DAD, 'Secret Stew', ['1 lb beef']);
+    assert.deepEqual(await listed(NEIGHBOR), []);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`), 404);
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { shared: true });
+    assert.deepEqual((await listed(NEIGHBOR)).map((recipe: any) => recipe.id), [id]);
+    assert.deepEqual(await listed(DAD), []);
+    assert.equal(await status(DAD, 'POST', `/recipes/shared/${id}/add`), 404);
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { shared: false });
+    assert.deepEqual(await listed(NEIGHBOR), []);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`), 404);
+  });
+
+  it('lists nothing that identifies or describes the other household', async () => {
+    const id = await share(DAD, 'Stew', ['1 lb beef']);
+    const verifyTag = { kind: 'cuisine', value: 'mexican' };
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { rating: 2, active: false, householdOk: true, verifyTag });
+    await ok(DAD, 'PUT', `/meals/${MONDAY}`, { recipeId: id, status: 'made', notes: 'Private note' });
+    assert.deepEqual(await listed(NEIGHBOR), [
+      {
+        id,
+        name: 'Stew',
+        sourceUrl: null,
+        servings: 3,
+        rating: null,
+        active: true,
+        completeMeal: true,
+        shared: true,
+        lastCooked: null,
+        tags: [{ kind: 'cuisine', value: 'mexican', confidence: 0.6, verified: false }],
+        households: 1,
+      },
+    ]);
+  });
+
+  it("applies the caller's restrictions even when the other household vouched for the recipe", async () => {
+    const pasta = await share(DAD, 'Pasta', ['1 lb flour']);
+    const stew = await share(DAD, 'Stew', ['1 lb beef']);
+    await ok(DAD, 'PATCH', `/recipes/${pasta}`, { householdOk: true });
+    assert.equal((await listed(NEIGHBOR)).length, 2);
+    await ok(NEIGHBOR, 'POST', '/members', { name: 'Kid', restrictions: ['gluten'] });
+    assert.deepEqual((await listed(NEIGHBOR)).map((recipe: any) => recipe.id), [stew]);
+  });
+
+  it('dedupes across households, ranks by popularity and hides what the caller has', async () => {
+    await joinFriend();
+    const url = 'https://example.com/tacos';
+    await share(DAD, 'Solo', ['1 lb beef']);
+    const tacos = await ok(DAD, 'POST', '/imports/url', { url });
+    const copy = await ok(FRIEND, 'POST', '/imports/url', { url });
+    await ok(DAD, 'PATCH', `/recipes/${tacos.id}`, { rating: 5 });
+    await ok(FRIEND, 'PATCH', `/recipes/${copy.id}`, { rating: 4, name: 'Renamed Tacos' });
+    await share(DAD, 'Chili', ['1 lb beef']);
+    await share(FRIEND, 'CHILI', ['1 lb beef']);
+    assert.deepEqual(
+      (await listed(NEIGHBOR)).map((recipe: any) => [recipe.name, recipe.households, recipe.rating]),
+      [['Imported Tacos', 2, 4.5], ['Chili', 2, null], ['Solo', 1, null]],
+    );
+    await addRecipe(NEIGHBOR, 'chili', ['1 lb beef']);
+    await ok(NEIGHBOR, 'POST', '/imports/url', { url });
+    assert.deepEqual((await listed(NEIGHBOR)).map((recipe: any) => recipe.name), ['Solo']);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/shared/${tacos.id}/add`), 409);
+  });
+
+  it('adds an independent copy without judgments or using the import cap', async () => {
+    const id = await share(DAD, 'Pasta', ['1 lb flour', '2 cup spinach']);
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { rating: 5, active: false, householdOk: true });
+    await pool.query('UPDATE households SET import_cap_monthly = 0');
+    const response = await send(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`);
+    assert.equal(response.status, 201);
+    const copy: any = await response.json();
+    const original = await ok(DAD, 'GET', `/recipes/${id}`);
+    assert.notEqual(copy.id, id);
+    assert.deepEqual(copy.ingredients, original.ingredients);
+    assert.deepEqual(copy.ingredients[0].allergens, ['gluten']);
+    assert.deepEqual([copy.rating, copy.active, copy.shared], [null, true, true]);
+    assert.deepEqual(copy.tags.map((tag: any) => tag.value), ['mexican']);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`), 409);
+
+    await ok(DAD, 'PATCH', `/recipes/${id}`, { name: 'Changed', shared: false });
+    await ok(DAD, 'DELETE', `/recipes/${id}`);
+    assert.deepEqual(await ok(NEIGHBOR, 'GET', `/recipes/${copy.id}`), copy);
+  });
+});
+
 describe('planning', () => {
   it('rejects a week that does not start on Monday', async () => {
     assert.equal(await status(DAD, 'GET', `/weeks/${TUESDAY}`), 400);

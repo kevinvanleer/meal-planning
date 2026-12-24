@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { api, errorMessage } from './api.ts';
+import { api, ApiError, errorMessage } from './api.ts';
 import { label, shortDate } from './format.ts';
 import { tagSummary } from './RecipePicker.tsx';
-import { attempt } from './toast.ts';
+import { attempt, toast } from './toast.ts';
 import type { Recipe, RecipeDetail, Tag } from './types.ts';
 import { Modal, Pending, useBusy, useLoad } from './ui.tsx';
 
@@ -47,13 +47,13 @@ export function Recipes() {
           </li>
         ))}
       </ul>
-      {adding && <AddRecipe onClose={() => setAdding(false)} />}
+      {adding && <AddRecipe onClose={() => setAdding(false)} onAdded={() => void reload()} />}
       {suggesting && <Suggestions onClose={() => setSuggesting(false)} onImported={() => void reload()} />}
     </>
   );
 }
 
-function AddRecipe({ onClose }: { onClose: () => void }) {
+function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const [busy, run] = useBusy();
   const [error, setError] = useState('');
   const [url, setUrl] = useState('');
@@ -145,7 +145,65 @@ function AddRecipe({ onClose }: { onClose: () => void }) {
           </button>
         </form>
       </details>
+      <SharedRecipes onAdded={onAdded} />
     </Modal>
+  );
+}
+
+type SharedRecipe = Recipe & { households: number };
+
+function SharedRecipes({ onAdded }: { onAdded: () => void }) {
+  const { data, error, reload } = useLoad(() => api<{ recipes: SharedRecipe[] }>('/recipes/shared'), 'shared');
+  const [gone, setGone] = useState<number[]>([]);
+  const [busy, run] = useBusy();
+  const recipes = data?.recipes.filter((recipe) => !gone.includes(recipe.id));
+
+  const add = (recipe: SharedRecipe) =>
+    run(async () => {
+      try {
+        await api(`/recipes/shared/${recipe.id}/add`, 'POST');
+        toast(`Added ${recipe.name}`);
+        onAdded();
+      } catch (failure) {
+        const status = failure instanceof ApiError ? failure.status : 0;
+        if (status !== 409 && status !== 404) return toast(errorMessage(failure));
+        toast(status === 409 ? 'You already have that recipe.' : 'That recipe is no longer shared.');
+      }
+      setGone((current) => [...current, recipe.id]);
+    });
+
+  if (error && !data) return <Pending error={error} retry={reload} />;
+  if (!recipes?.length) return null;
+  return (
+    <section>
+      <h3>Popular with other families</h3>
+      <ul className="list">
+        {recipes.map((recipe) => (
+          <li key={recipe.id} className="option">
+            <p>
+              <strong>{recipe.name}</strong>
+            </p>
+            <p className="muted">
+              {[
+                tagSummary(recipe),
+                `${recipe.households} ${recipe.households === 1 ? 'family' : 'families'}`,
+                recipe.rating && `★ ${Math.round(recipe.rating * 10) / 10} average`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+            {/^https?:/.test(recipe.sourceUrl ?? '') && (
+              <a href={recipe.sourceUrl!} target="_blank" rel="noreferrer">
+                View source
+              </a>
+            )}
+            <button disabled={busy} aria-label={`Add ${recipe.name}`} onClick={() => void add(recipe)}>
+              Add
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -260,6 +318,11 @@ export function RecipeView({ id }: { id: number }) {
         ))}
       </fieldset>
       <section className="card">
+        <label className="toggle">
+          <input type="checkbox" checked={recipe.shared} disabled={busy} onChange={(event) => void patch({ shared: event.target.checked })} />
+          Share with other families
+        </label>
+        <small>Other families can find and add this recipe. Your ratings and notes stay private.</small>
         <label className="toggle">
           <input type="checkbox" checked={!recipe.active} disabled={busy} onChange={(event) => void patch({ active: !event.target.checked })} />
           Never suggest again

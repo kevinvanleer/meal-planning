@@ -10,6 +10,7 @@ export type RecipeSummary = {
   rating: number | null;
   active: boolean;
   completeMeal: boolean;
+  shared: boolean;
   lastCooked: string | null;
   tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
 };
@@ -32,7 +33,7 @@ export type RecipeDetail = RecipeSummary & {
 };
 
 const SUMMARY_COLUMNS = `
-  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active,
+  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared,
   r.complete_meal AS "completeMeal",
   (SELECT max(m.date) FROM meals m
     WHERE m.recipe_id = r.id
@@ -78,6 +79,17 @@ export async function listPlanningRecipes(db: Db, householdId: number): Promise<
   return rows;
 }
 
+export type SharedRecipe = RecipeSummary & PlanningRecipe & { householdId: number };
+
+export async function listSharedRecipes(db: Db, exceptHouseholdId: number): Promise<SharedRecipe[]> {
+  const { rows } = await db.query<SharedRecipe>(
+    `SELECT r.household_id AS "householdId", ${SUMMARY_COLUMNS}, ${INGREDIENTS_COLUMN}
+     FROM recipes r WHERE r.shared AND r.household_id <> $1 ORDER BY r.id`,
+    [exceptHouseholdId],
+  );
+  return rows;
+}
+
 export async function ownsRecipe(db: Db, householdId: number, id: number): Promise<boolean> {
   const { rowCount } = await db.query('SELECT 1 FROM recipes WHERE household_id = $1 AND id = $2', [
     householdId,
@@ -114,7 +126,7 @@ async function catalogIngredients(db: Db, ingredients: ParsedIngredient[]): Prom
   return new Map(rows.map((row) => [row.name, row.id]));
 }
 
-async function availableName(db: Db, householdId: number, name: string): Promise<string> {
+export async function availableName(db: Db, householdId: number, name: string): Promise<string> {
   const { rows } = await db.query<{ name: string }>('SELECT name FROM recipes WHERE household_id = $1', [
     householdId,
   ]);
@@ -124,10 +136,15 @@ async function availableName(db: Db, householdId: number, name: string): Promise
   return candidate;
 }
 
-export async function saveRecipe(db: Db, householdId: number, parsed: ParsedRecipe): Promise<number> {
+export async function saveRecipe(
+  db: Db,
+  householdId: number,
+  parsed: ParsedRecipe,
+  shared = false,
+): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal)
-     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared)
+     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9
      FROM households h WHERE h.id = $1
      RETURNING id`,
     [
@@ -139,6 +156,7 @@ export async function saveRecipe(db: Db, householdId: number, parsed: ParsedReci
       JSON.stringify(parsed.prepSteps),
       JSON.stringify(parsed.tips),
       parsed.completeMeal,
+      shared,
     ],
   );
   const recipeId = rows[0]!.id;

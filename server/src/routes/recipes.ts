@@ -10,6 +10,7 @@ import { reserveImport } from '../importCap.ts';
 import { TAG_KINDS } from '../import/types.ts';
 import type { Importer, ParsedRecipe } from '../import/types.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
+import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -33,6 +34,7 @@ const recipePatch = z.object({
   rating: z.number().int().min(1).max(5).nullable().optional(),
   active: z.boolean().optional(),
   completeMeal: z.boolean().optional(),
+  shared: z.boolean().optional(),
   verifyTag: tagSchema.optional(),
   removeTag: tagSchema.optional(),
   householdOk: z.boolean().optional(),
@@ -66,7 +68,7 @@ async function importRecipe(
       source.cacheKey,
       JSON.stringify(parsed),
     ]);
-    return saveRecipe(client, householdId, parsed);
+    return saveRecipe(client, householdId, parsed, source.kind === 'url');
   });
   return getRecipe(pool, householdId, recipeId);
 }
@@ -75,6 +77,36 @@ export function recipeRoutes(importer: Importer) {
   const app = new Hono<AppEnv>();
 
   app.get('/recipes', async (c) => c.json({ recipes: await listRecipes(pool, c.get('householdId')) }));
+
+  app.get('/recipes/shared', async (c) => {
+    const householdId = c.get('householdId');
+    const [household, members, ownRecipes] = await Promise.all([
+      getHousehold(pool, householdId),
+      listMembers(pool, householdId),
+      listRecipes(pool, householdId),
+    ]);
+    const { cuisines } = household;
+    return c.json({ recipes: await listSharedWith(pool, { householdId, members, cuisines, ownRecipes }) });
+  });
+
+  app.post('/recipes/shared/:id/add', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const householdId = c.get('householdId');
+    const copyId = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const { rows } = await client.query<{ id: number; name: string; sourceUrl: string | null }>(
+        `SELECT id, name, source_url AS "sourceUrl" FROM recipes
+         WHERE id = $1 AND shared AND household_id <> $2 FOR SHARE`,
+        [id, householdId],
+      );
+      const source = rows[0];
+      if (!source) fail(404, 'not_found');
+      const owned = (await listRecipes(client, householdId)).map(recipeIdentity);
+      if (owned.includes(recipeIdentity(source))) fail(409, 'already_added');
+      return copyRecipe(client, householdId, source);
+    });
+    return c.json(await getRecipe(pool, householdId, copyId), 201);
+  });
 
   app.get('/recipes/:id', async (c) => {
     const recipe = await getRecipe(pool, c.get('householdId'), readParam(c, 'id', idSchema));
@@ -105,9 +137,10 @@ export function recipeRoutes(importer: Importer) {
         .query(
           `UPDATE recipes SET name = COALESCE($3, name), active = COALESCE($4, active),
              complete_meal = COALESCE($5, complete_meal),
-             rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END
+             rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END,
+             shared = COALESCE($8, shared)
            WHERE id = $1 AND household_id = $2`,
-          [id, householdId, body.name, body.active, body.completeMeal, rating !== undefined, rating],
+          [id, householdId, body.name, body.active, body.completeMeal, rating !== undefined, rating, body.shared],
         )
         .catch((error: { code?: string }) => {
           if (error.code === UNIQUE_VIOLATION) fail(409, 'name_taken');

@@ -130,14 +130,19 @@ export function Chips({
 
 export function Toasts() {
   const [message, setMessage] = useState('');
+  const region = useRef<HTMLDivElement>(null);
   useEffect(() => onToast(setMessage), []);
+  useEffect(() => {
+    region.current?.togglePopover?.(false);
+    if (message) region.current?.togglePopover?.(true);
+  }, [message]);
   useEffect(() => {
     if (!message) return;
     const timer = setTimeout(() => setMessage(''), 4000);
     return () => clearTimeout(timer);
   }, [message]);
   return (
-    <div className="toast-region" role="status">
+    <div ref={region} popover="manual" className="toast-region" role="status">
       {message && <p className="toast">{message}</p>}
     </div>
   );

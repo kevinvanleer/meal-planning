@@ -22,6 +22,7 @@ export type Recipe = {
   rating: number | null;
   active: boolean;
   completeMeal: boolean;
+  shared: boolean;
   lastCooked: string | null;
   tags: Tag[];
 };
