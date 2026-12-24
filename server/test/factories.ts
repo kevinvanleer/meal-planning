@@ -21,6 +21,7 @@ export function recipe(id: number, overrides: Partial<PlanningRecipe> = {}): Pla
     active: true,
     rating: null,
     lastCooked: null,
+    mealTypes: ['dinner'],
     tags: [],
     ingredients: [],
     ...overrides,

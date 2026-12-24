@@ -53,6 +53,7 @@ test('enrich combines rule-based parsing with model answers', async () => {
   );
   assert.deepEqual(recipe.tags[0], { kind: 'cuisine', value: 'mexican', confidence: 0.9 });
   assert.equal(recipe.completeMeal, true);
+  assert.deepEqual(recipe.mealTypes, ['lunch', 'dinner']);
   assert.equal(recipe.usedLlm, false);
 });
 

@@ -52,5 +52,6 @@ export function answers(names: string[], overrides: Record<number, object> = {})
     effort: sure('2'),
     diet: [],
     completeMeal: sure(true),
+    mealTypes: ['dinner', 'lunch'],
   };
 }

@@ -22,6 +22,7 @@ function parse(raw: RawRecipe): ParsedRecipe {
   return {
     ...recipe,
     completeMeal: true,
+    mealTypes: raw.name.includes('Oatmeal') ? ['breakfast'] : ['dinner'],
     ingredients: ingredientLines.map(parseLine),
     tags: [{ kind: 'cuisine', value: 'mexican', confidence: 0.6 }],
     usedLlm: true,
