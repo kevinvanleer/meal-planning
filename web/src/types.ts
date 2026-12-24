@@ -23,6 +23,7 @@ export type Recipe = {
   active: boolean;
   completeMeal: boolean;
   shared: boolean;
+  generated: boolean;
   lastCooked: string | null;
   tags: Tag[];
 };

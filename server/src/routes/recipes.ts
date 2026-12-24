@@ -8,7 +8,7 @@ import { callImporter, fail, idSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
 import { TAG_KINDS } from '../import/types.ts';
-import type { Importer, ParsedRecipe } from '../import/types.ts';
+import type { HouseholdProfile, Importer, ParsedRecipe } from '../import/types.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
@@ -40,6 +40,7 @@ const recipePatch = z.object({
   householdOk: z.boolean().optional(),
 });
 const importUrl = z.object({ url: z.url({ protocol: /^https?$/ }).max(2000) });
+const generateRequest = z.object({ request: z.string().trim().min(1).max(500) });
 const suggestionRequest = z.object({ count: z.number().int().min(1).max(10).default(5) });
 
 export function normalizeUrl(input: string): string {
@@ -68,9 +69,24 @@ async function importRecipe(
       source.cacheKey,
       JSON.stringify(parsed),
     ]);
-    return saveRecipe(client, householdId, parsed, source.kind === 'url');
+    return saveRecipe(client, householdId, parsed, { shared: source.kind === 'url' });
   });
   return getRecipe(pool, householdId, recipeId);
+}
+
+async function loadProfile(householdId: number): Promise<HouseholdProfile> {
+  const [household, members, recipes] = await Promise.all([
+    getHousehold(pool, householdId),
+    listMembers(pool, householdId),
+    listRecipes(pool, householdId),
+  ]);
+  return {
+    cuisines: household.cuisines,
+    restrictions: [...new Set(members.flatMap((member) => member.restrictions))],
+    tasteText: household.tasteText,
+    excludeNames: recipes.map((recipe) => recipe.name),
+    defaultServings: household.defaultServings,
+  };
 }
 
 export function recipeRoutes(importer: Importer) {
@@ -124,6 +140,20 @@ export function recipeRoutes(importer: Importer) {
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       return saveRecipe(client, householdId, { ...enriched, name: body.name, servings: body.servings });
+    });
+    return c.json(await getRecipe(pool, householdId, recipeId), 201);
+  });
+
+  app.post('/recipes/generate', async (c) => {
+    const { request } = await readBody(c, generateRequest);
+    const householdId = c.get('householdId');
+    const profile = await loadProfile(householdId);
+    await reserveImport(householdId, 'generated');
+    const written = await callImporter(() => importer.generateRecipe(request, profile));
+    const recipeId = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const recipe = { ...written, sourceUrl: null };
+      return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
     return c.json(await getRecipe(pool, householdId, recipeId), 201);
   });
@@ -225,18 +255,8 @@ export function recipeRoutes(importer: Importer) {
   app.post('/suggestions', async (c) => {
     const { count } = await readBody(c, suggestionRequest);
     const householdId = c.get('householdId');
-    const [household, members, recipes] = await Promise.all([
-      getHousehold(pool, householdId),
-      listMembers(pool, householdId),
-      listRecipes(pool, householdId),
-    ]);
+    const profile = await loadProfile(householdId);
     await reserveImport(householdId, 'suggest');
-    const profile = {
-      cuisines: household.cuisines,
-      restrictions: [...new Set(members.flatMap((member) => member.restrictions))],
-      tasteText: household.tasteText,
-      excludeNames: recipes.map((recipe) => recipe.name),
-    };
     const candidates = await callImporter(() => importer.findRecipes(profile, count));
     return c.json({ candidates });
   });

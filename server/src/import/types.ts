@@ -71,6 +71,7 @@ export type HouseholdProfile = {
   restrictions: string[];
   tasteText: string | null;
   excludeNames: string[];
+  defaultServings?: number;
 };
 
 export type Importer = {
@@ -79,4 +80,5 @@ export type Importer = {
   enrich(raw: RawRecipe): Promise<ParsedRecipe>;
   findRecipes(profile: HouseholdProfile, count: number): Promise<Candidate[]>;
   tasteToCuisines(text: string): Promise<string[]>;
+  generateRecipe(request: string, profile: HouseholdProfile): Promise<ParsedRecipe>;
 };

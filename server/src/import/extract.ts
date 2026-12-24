@@ -4,7 +4,7 @@ import { askStructured } from './model.ts';
 import type { ModelRequest } from './model.ts';
 import type { RawRecipe } from './types.ts';
 
-const extraction = z.object({
+export const extraction = z.object({
   name: z.string(),
   servings: z.number().int().positive().nullable(),
   instructions: z.string(),

@@ -56,10 +56,14 @@ export async function callModel(request: ModelRequest): Promise<ModelResponse> {
   }
 }
 
-export async function askStructured<T>(schema: z.ZodType<T>, request: Omit<ModelRequest, 'tier' | 'jsonSchema'>): Promise<T> {
+export async function askStructured<T>(
+  schema: z.ZodType<T>,
+  request: Omit<ModelRequest, 'tier' | 'jsonSchema'>,
+  tiers: ModelRequest['tier'][] = ['lite', 'flash'],
+): Promise<T> {
   const jsonSchema = z.toJSONSchema(schema);
   let failure: unknown;
-  for (const tier of ['lite', 'flash'] as const) {
+  for (const tier of tiers) {
     const { text } = await callModel({ ...request, tier, jsonSchema });
     try {
       return schema.parse(JSON.parse(text));

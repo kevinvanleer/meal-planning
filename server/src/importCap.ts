@@ -1,7 +1,7 @@
 import { lockHousehold, tx } from './db.ts';
 import { fail } from './http.ts';
 
-type SourceKind = 'url' | 'file' | 'suggest' | 'manual' | 'taste';
+type SourceKind = 'url' | 'file' | 'suggest' | 'manual' | 'taste' | 'generated';
 
 export function reserveImport(householdId: number, sourceKind: SourceKind): Promise<number> {
   return tx(async (client) => {

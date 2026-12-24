@@ -3,6 +3,7 @@ import { ImportError } from './errors.ts';
 import { extractRecipe } from './extract.ts';
 import { fetchPage } from './fetch.ts';
 import { findRecipes, tasteToCuisines } from './find.ts';
+import { generateRecipe } from './generate.ts';
 import { extractJsonLd, htmlToText } from './html.ts';
 import type { Importer } from './types.ts';
 
@@ -30,4 +31,5 @@ export const importer: Importer = {
   enrich,
   findRecipes,
   tasteToCuisines,
+  generateRecipe,
 };

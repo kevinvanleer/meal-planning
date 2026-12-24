@@ -10,6 +10,8 @@ const open = (id: number) => {
   window.location.hash = `recipes/${id}`;
 };
 
+const GeneratedBadge = () => <span className="badge">Written by Cumin</span>;
+
 export function Recipes() {
   const { data, error, reload } = useLoad(() => api<{ recipes: Recipe[] }>('/recipes'), 'recipes');
   const [query, setQuery] = useState('');
@@ -37,6 +39,7 @@ export function Recipes() {
           <li key={recipe.id} className={`card${recipe.active ? '' : ' inactive'}`}>
             <a className="recipe-row" href={`#recipes/${recipe.id}`}>
               <span className="dish">{recipe.name}</span>
+              {recipe.generated && <GeneratedBadge />}
               <span className="muted">{tagSummary(recipe)}</span>
               <span className="muted">
                 {recipe.rating && <span className="stars">{'★'.repeat(recipe.rating)} </span>}
@@ -61,10 +64,13 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [servings, setServings] = useState(3);
   const [lines, setLines] = useState('');
   const [instructions, setInstructions] = useState('');
+  const [wish, setWish] = useState('');
+  const [pending, setPending] = useState('');
 
-  const save = (path: string, body: unknown) =>
+  const save = (path: string, body: unknown, waiting = 'Reading the recipe. This can take up to a minute.') =>
     run(async () => {
       setError('');
+      setPending(waiting);
       try {
         open((await api<RecipeDetail>(path, 'POST', body)).id);
       } catch (failure) {
@@ -93,8 +99,8 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       <div aria-live="polite">
         {busy && (
           <p className="notice">
-            <progress aria-label="Importing" />
-            Reading the recipe. This can take up to a minute.
+            <progress aria-label="Working" />
+            {pending}
           </p>
         )}
         {error && <p className="notice error">{error}</p>}
@@ -115,6 +121,25 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       </form>
       {upload('Upload a screenshot or PDF', 'image/png,image/jpeg,image/webp,application/pdf')}
       {upload('Take a photo', 'image/jpeg,image/png', 'environment')}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (wish.trim()) void save('/recipes/generate', { request: wish.trim() }, 'Writing your recipe. This takes about 20 seconds.');
+        }}
+      >
+        <label>
+          Write me one
+          <input
+            required
+            maxLength={500}
+            value={wish}
+            placeholder="gluten-free weeknight chicken and rice for 3"
+            onChange={(event) => setWish(event.target.value)}
+          />
+          <small>Uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
+        </label>
+        <button disabled={busy}>Write recipe</button>
+      </form>
       <details>
         <summary>Type it in</summary>
         <form
@@ -183,6 +208,7 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
             <p>
               <strong>{recipe.name}</strong>
             </p>
+            {recipe.generated && <GeneratedBadge />}
             <p className="muted">
               {[
                 tagSummary(recipe),
@@ -292,6 +318,12 @@ export function RecipeView({ id }: { id: number }) {
         ‹ All recipes
       </a>
       <h1>{recipe.name}</h1>
+      {recipe.generated && (
+        <>
+          <GeneratedBadge />
+          <p>Not kitchen-tested. Check times and temperatures.</p>
+        </>
+      )}
       <p className="muted">
         Serves {recipe.servings}
         {tags

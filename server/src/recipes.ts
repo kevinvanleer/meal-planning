@@ -11,6 +11,7 @@ export type RecipeSummary = {
   active: boolean;
   completeMeal: boolean;
   shared: boolean;
+  generated: boolean;
   lastCooked: string | null;
   tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
 };
@@ -33,7 +34,7 @@ export type RecipeDetail = RecipeSummary & {
 };
 
 const SUMMARY_COLUMNS = `
-  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared,
+  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated,
   r.complete_meal AS "completeMeal",
   (SELECT max(m.date) FROM meals m
     WHERE m.recipe_id = r.id
@@ -140,11 +141,11 @@ export async function saveRecipe(
   db: Db,
   householdId: number,
   parsed: ParsedRecipe,
-  shared = false,
+  { shared = false, generated = false } = {},
 ): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared)
-     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, complete_meal, shared, generated)
+     SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10
      FROM households h WHERE h.id = $1
      RETURNING id`,
     [
@@ -157,6 +158,7 @@ export async function saveRecipe(
       JSON.stringify(parsed.tips),
       parsed.completeMeal,
       shared,
+      generated,
     ],
   );
   const recipeId = rows[0]!.id;

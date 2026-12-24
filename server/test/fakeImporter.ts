@@ -67,6 +67,12 @@ export const fakeImporter: Importer = {
       summary: 'Tasty',
     }));
   },
+  async generateRecipe(request, profile) {
+    calls.profiles.push(profile);
+    if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
+    if (request.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
+    return { ...parse(imported), name: 'Generated Tacos', sourceUrl: null, servings: profile.defaultServings ?? 3 };
+  },
   async tasteToCuisines() {
     return ['Thai', 'mexican'];
   },

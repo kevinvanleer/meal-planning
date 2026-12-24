@@ -405,6 +405,10 @@ dialog > details {
   font-size: 0.85rem;
 }
 
+.recipe-row .badge {
+  justify-self: start;
+}
+
 .recipe-row {
   display: grid;
   text-decoration: none;

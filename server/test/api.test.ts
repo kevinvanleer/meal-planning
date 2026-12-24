@@ -8,7 +8,8 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { pool } from '../src/db.ts';
 import type { GroceryList } from '../src/grocery.ts';
-import type { Importer } from '../src/import/types.ts';
+import { ImportError } from '../src/import/index.ts';
+import type { HouseholdProfile, Importer } from '../src/import/types.ts';
 import { migrate } from '../src/migrate.ts';
 import { seedPrototype } from '../src/tools/seed-prototype.ts';
 import type { PrototypeSeed } from '../src/tools/seed-prototype.ts';
@@ -329,7 +330,61 @@ describe('recipes and imports', () => {
       restrictions: ['gluten'],
       tasteText: 'spicy',
       excludeNames: [],
+      defaultServings: 3,
     });
+  });
+});
+
+describe('generated recipes', () => {
+  const requests: [string, HouseholdProfile][] = [];
+  const writer = createApp({
+    importer: {
+      ...fakeImporter,
+      async generateRecipe(request, profile) {
+        requests.push([request, profile]);
+        if (request === 'a poem') throw new ImportError('no_recipe', 'Not a recipe request');
+        const raw = { name: 'Lemon Chicken', servings: 4, instructions: 'Cook.', prepSteps: [], tips: [] };
+        return fakeImporter.enrich({ ...raw, sourceUrl: 'https://example.com/made-up', ingredientLines: ['1 lb chicken'] });
+      },
+    },
+  });
+  const generate = (body: unknown) => {
+    process.env.DEV_AUTH_EMAIL = DAD;
+    return writer.request('/api/recipes/generate', { method: 'POST', body: JSON.stringify(body) });
+  };
+
+  it('saves a shared, generated recipe whose copies stay generated', async () => {
+    await ok(DAD, 'POST', '/members', { name: 'Mom', restrictions: ['gluten'] });
+    const response = await generate({ request: '  lemon chicken  ' });
+    assert.equal(response.status, 201);
+    const recipe: any = await response.json();
+    assert.deepEqual([recipe.name, recipe.sourceUrl, recipe.generated, recipe.shared], ['Lemon Chicken', null, true, true]);
+    const [request, profile] = requests.at(-1)!;
+    assert.deepEqual([request, profile.restrictions, profile.defaultServings], ['lemon chicken', ['gluten'], 3]);
+    assert.equal((await ok(DAD, 'GET', '/recipes')).recipes[0].generated, true);
+    assert.equal((await ok(NEIGHBOR, 'GET', '/recipes/shared')).recipes[0].generated, true);
+    assert.equal((await ok(NEIGHBOR, 'POST', `/recipes/shared/${recipe.id}/add`)).generated, true);
+    assert.equal((await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' })).generated, false);
+  });
+
+  it('counts failures and successes toward the cap', async () => {
+    await pool.query("UPDATE households SET import_cap_monthly = 2 WHERE name = 'Ours'");
+    const refused = await generate({ request: 'a poem' });
+    assert.equal(refused.status, 422);
+    assert.equal(((await refused.json()) as { error: string }).error, 'no_recipe');
+    assert.equal((await generate({ request: 'lemon chicken' })).status, 201);
+    const calls = requests.length;
+    assert.equal((await generate({ request: 'lemon chicken' })).status, 429);
+    assert.equal(requests.length, calls);
+    const { rows } = await pool.query('SELECT source_kind FROM import_log');
+    assert.deepEqual(rows.map((row) => row.source_kind), ['generated', 'generated']);
+  });
+
+  it('rejects empty, oversized and NUL requests before spending the cap', async () => {
+    for (const request of ['   ', 'x'.repeat(501), 'soup\0', undefined]) {
+      assert.equal((await generate({ request })).status, 400);
+    }
+    assert.equal((await pool.query('SELECT 1 FROM import_log')).rowCount, 0);
   });
 });
 
@@ -382,6 +437,7 @@ describe('shared recipes', () => {
         active: true,
         completeMeal: true,
         shared: true,
+        generated: false,
         lastCooked: null,
         tags: [{ kind: 'cuisine', value: 'mexican', confidence: 0.6, verified: false }],
         households: 1,
