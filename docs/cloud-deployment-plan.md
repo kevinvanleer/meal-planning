@@ -37,7 +37,6 @@ Browser (PWA)
    ▼
 Cloud Run: one service, API + static frontend
    ├── Cloud SQL (PostgreSQL), via the built-in Cloud SQL connection, no VPC
-   ├── Cloud Storage (uploads: screenshots, PDFs), signed URLs
    ├── Vertex AI Gemini (extraction, enrichment, recipe finding)
    ├── Secret Manager (Instacart key)
    └── Instacart Developer Platform API
@@ -49,7 +48,8 @@ Cloud Run: one service, API + static frontend
 - **Frontend**: single-page PWA served by the same container. Service worker caches the app shell, the current week's plan, its recipes, and the grocery list.
 - **IaC**: Terraform, `google` provider. The old AWS `terraform/` is discarded.
 - **Local dev**: Dockerized Postgres.
-- **Domain**: `cumin.com` is listed for sale at $495,000 and is not an option. Launch on the Cloud Run URL; attach a subdomain or alternate domain later.
+- **Uploads**: screenshots and PDFs are posted to the API (10 MB limit) and passed to the model; nothing is stored.
+- **Domain**: `cumin.kevinvanleer.com`, mapped to the Cloud Run service (CNAME to `ghs.googlehosted.com`). `cumin.com` is listed for sale at $495,000 and is not an option.
 
 ## Data model (PostgreSQL)
 
@@ -131,7 +131,7 @@ One provider behind one module. A fixture set of recipes from the prototype data
 | Cloud SQL storage, 10 GB SSD | $1.70 |
 | Cloud SQL backups | under $1 |
 | Cloud SQL public IPv4 | $0 to $7.30 (in-use rate not confirmed) |
-| Cloud Run, Firebase Auth, Secret Manager, Cloud Storage, Artifact Registry | about $0 (free tiers) |
+| Cloud Run, Firebase Auth, Secret Manager, Artifact Registry | about $0 (free tiers) |
 | Gemini (about 100 imports) | $0.50 to $2 |
 | **Total** | **about $10 to $19** |
 
@@ -147,14 +147,22 @@ One provider behind one module. A fixture set of recipes from the prototype data
 
 ## Prerequisites
 
-- [ ] GCP project with billing enabled
-- [ ] `gcloud` authenticated on the build machine
-- [ ] Firebase project linked to the GCP project, Google sign-in enabled
-- [x] Instacart API key (move to Secret Manager; keep out of git)
-- [ ] Domain decision (not blocking)
+- [x] GCP project with billing enabled (`cumin-meals-6699`)
+- [x] `gcloud` authenticated on the build machine
+- [x] Firebase project linked to the GCP project, Google sign-in enabled
+- [x] Instacart API key in Secret Manager, kept out of git
+- [ ] CNAME `cumin` → `ghs.googlehosted.com.` on `kevinvanleer.com`
 
 ## Open items
 
 - Jev trial against the fixture set once API access is granted.
-- Domain: subdomain of an existing domain, or an alternate name.
+- Whether the Instacart key is a development or production key (decides `INSTACART_BASE_URL`).
 - Instacart developer terms and fees not yet reviewed.
+
+## Operating it
+
+- Deploy: `scripts/deploy.sh` (builds the image with Cloud Build, applies Terraform, enables Google sign-in on first run).
+- Infrastructure only: `scripts/tf.sh plan -var image=<current image>`.
+- Load the prototype's recipes and meals as the first household: `scripts/seed.sh`.
+- Local development: `docker compose up -d`, then in `server/` run `npm run migrate` and `npm start` with `DATABASE_URL` and `DEV_AUTH_EMAIL` set; in `web/` run `npm run dev`.
+- Tests: `npm test` in `server/` and in `web/`.
