@@ -6,7 +6,7 @@ type RunOptions<T> = {
   settled: (state: JobState<T>, watched: boolean) => void;
 };
 
-export type Candidate = { title: string; url: string; summary: string };
+export type Candidate = { title: string; url: string; summary: string; course: 'main' | 'side' };
 
 export function createJob<T>() {
   const idle: JobState<T> = { since: null, note: '', result: null, error: null };

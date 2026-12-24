@@ -26,7 +26,15 @@ export const AISLES = [
   'other',
 ];
 export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner'] as const;
+export const PROVIDES = ['protein', 'carb', 'veg'] as const;
 export const OFF_REASONS = ['Eating out', 'Date night', 'Party', 'Leftovers'];
+
+const COMPONENT_NAMES = { protein: 'a protein', carb: 'a carb', veg: 'a vegetable' };
+
+export function needs(missing: (keyof typeof COMPONENT_NAMES)[]): string {
+  const names = missing.map((component) => COMPONENT_NAMES[component]);
+  return `Needs ${[names.slice(0, -1).join(', '), ...names.slice(-1)].filter(Boolean).join(' and ')}`;
+}
 
 export function label(value: string): string {
   if (value === 'bbq') return 'BBQ';

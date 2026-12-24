@@ -10,6 +10,7 @@ const nutrition = (kcal: number, coverage = 1): Nutrition => ({
 const meal = (value: Nutrition | null, status: 'planned' | 'made' | 'deferred' = 'planned') => ({
   status,
   recipe: { nutrition: value },
+  sides: [] as { nutrition: Nutrition | null }[],
 });
 
 test('shows calories only for a usable estimate', () => {
@@ -36,7 +37,7 @@ test('totals a day per person, skipping off nights and skipped meals', () => {
     meal(nutrition(300)),
     meal(nutrition(500), 'made'),
     meal(nutrition(900), 'deferred'),
-    { status: 'planned', recipe: null },
+    { status: 'planned', recipe: null, sides: [] },
   ]);
   assert.deepEqual(total, { kcal: 800, proteinG: 60.8, carbsG: 90.4, fatG: 41, partial: false });
   assert.equal(totalFacts(total!), '800 cal · 61g protein · 90g carbs · 41g fat');
@@ -51,10 +52,22 @@ test('marks a day partial when a planned meal has no usable estimate, and gives 
 });
 
 test('averages the days that have a total', () => {
-  const offNight = { status: 'planned' as const, recipe: null };
+  const offNight = { status: 'planned' as const, recipe: null, sides: [] };
   const average = dailyAverage([[meal(nutrition(300))], [], [offNight], [meal(nutrition(500))]]);
   assert.deepEqual([average!.kcal, average!.partial], [400, false]);
   assert.equal(dailyAverage([[meal(nutrition(300))], [meal(nutrition(500)), meal(null)]])!.partial, true);
   assert.equal(dailyAverage([[meal(nutrition(300))], [meal(null)]])!.partial, true);
   assert.equal(dailyAverage([[], [meal(null)]]), null);
+});
+
+test('counts sides like mains, including their coverage threshold', () => {
+  const withSides = (...sides: (Nutrition | null)[]) => ({
+    ...meal(nutrition(300)),
+    sides: sides.map((value) => ({ nutrition: value })),
+  });
+  const full = dayTotal([withSides(nutrition(100), nutrition(50))]);
+  assert.deepEqual([full!.kcal, full!.partial], [450, false]);
+  const unsure = dayTotal([withSides(nutrition(100, 0.3), null)]);
+  assert.deepEqual([unsure!.kcal, unsure!.partial], [300, true]);
+  assert.equal(dayTotal([{ ...withSides(nutrition(100)), status: 'deferred' as const }]), null);
 });

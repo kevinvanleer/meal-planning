@@ -1,16 +1,18 @@
 import { useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import { api, ApiError } from './api.ts';
-import { label, MEAL_TYPES, OFF_REASONS, shortDate, today, weekday } from './format.ts';
-import { dailyAverage, dayTotal, totalFacts } from './nutrition.ts';
+import { label, MEAL_TYPES, needs, OFF_REASONS, shortDate, today, weekday } from './format.ts';
+import { caloriesLabel, dailyAverage, dayTotal, totalFacts } from './nutrition.ts';
 import type { Total } from './nutrition.ts';
 import { RecipePicker, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
-import type { Day, Household, Meal, MealType, Recipe, UseUpOption, Week } from './types.ts';
+import type { Day, Household, Meal, MealType, Provides, Recipe, UseUpOption, Week } from './types.ts';
 import { Modal, Pending, useBusy, useLoad, WeekNav } from './ui.tsx';
 
 type Change = (work: () => Promise<unknown>) => Promise<void>;
 type Slot = { date: string; mealType: MealType };
+
+const MAX_SIDES = 4;
 
 const mealPath = ({ date, mealType }: Slot, action = '') => `/meals/${date}${action}?mealType=${mealType}`;
 
@@ -28,6 +30,7 @@ export function Plan({
   const [moving, setMoving] = useState<Slot | null>(null);
   const [picking, setPicking] = useState<Slot | null>(null);
   const [offFor, setOffFor] = useState<Slot | null>(null);
+  const [siding, setSiding] = useState<(Slot & { exclude: number[]; prefer?: Provides }) | null>(null);
 
   const planned = week?.days.flatMap((day) => day.meals) ?? [];
   const labelled = new Set([...household.mealTypes, ...planned.map((meal) => meal.mealType)]).size > 1;
@@ -100,6 +103,7 @@ export function Plan({
                     onSwap={swap}
                     onPick={() => setPicking({ date, mealType })}
                     onOff={() => setOffFor({ date, mealType })}
+                    onAddSide={(exclude, prefer) => setSiding({ date, mealType, exclude, prefer })}
                   />
                 ))}
               </DayCard>
@@ -115,6 +119,20 @@ export function Plan({
           onPick={(recipe: Recipe) => {
             setPicking(null);
             void change(() => api(mealPath(picking), 'PUT', { recipeId: recipe.id }));
+          }}
+        />
+      )}
+      {siding && (
+        <RecipePicker
+          title={`Side for ${slotName(siding)}`}
+          mealType={siding.mealType}
+          course="side"
+          exclude={siding.exclude}
+          prefer={siding.prefer}
+          onClose={() => setSiding(null)}
+          onPick={(recipe: Recipe) => {
+            setSiding(null);
+            void change(() => api(mealPath(siding, '/sides'), 'POST', { recipeId: recipe.id }));
           }}
         />
       )}
@@ -179,6 +197,7 @@ function MealCard({
   onSwap,
   onPick,
   onOff,
+  onAddSide,
 }: {
   slot: Slot;
   meal: Meal | null;
@@ -191,6 +210,7 @@ function MealCard({
   onSwap: (from: Slot, to: Slot) => void;
   onPick: () => void;
   onOff: () => void;
+  onAddSide: (exclude: number[], prefer?: Provides) => void;
 }) {
   const [over, setOver] = useState(false);
   const { date, mealType } = slot;
@@ -203,6 +223,8 @@ function MealCard({
     if (from) onSwap({ date: from, mealType: event.dataTransfer.getData('text/cumin-meal') as MealType }, slot);
   };
   const Card = labelled ? 'section' : 'li';
+  const sideIds = meal?.sides.map((side) => side.id) ?? [];
+  const roomForSide = sideIds.length < MAX_SIDES;
 
   return (
     <Card
@@ -237,8 +259,46 @@ function MealCard({
               </span>
             )}
           </p>
+          {meal.sides.length > 0 && (
+            <ul className="sides">
+              {meal.sides.map((side) => (
+                <li key={side.id} className="row spread">
+                  <a href={`#recipes/${side.id}`} draggable={false}>
+                    {side.name}
+                    <small>{caloriesLabel(side)}</small>
+                  </a>
+                  {!moving && (
+                    <button
+                      className="quiet"
+                      disabled={busy}
+                      aria-label={`Remove ${side.name}`}
+                      onClick={() => void change(() => api(mealPath(slot, `/sides/${side.id}`), 'DELETE'))}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!moving && (
+            <div className="row">
+              {roomForSide && (
+                <button className="quiet add-side" disabled={busy} onClick={() => onAddSide(sideIds)}>
+                  Add side
+                </button>
+              )}
+              {meal.missing.length > 0 &&
+                (roomForSide ? (
+                  <button className="link needs" disabled={busy} onClick={() => onAddSide(sideIds, meal.missing[0])}>
+                    {needs(meal.missing)}
+                  </button>
+                ) : (
+                  <small>{needs(meal.missing)}</small>
+                ))}
+            </div>
+          )}
           {!labelled && <PerPerson total={dayTotal([meal])} />}
-          {!recipe.completeMeal && <span className="badge warn">Needs a veggie side</span>}
         </>
       ) : (
         <p className={meal ? 'dish' : 'muted'}>{meal?.offReason ?? 'Nothing planned'}</p>
@@ -361,6 +421,9 @@ function OffDialog({ date, onChoose, onClose }: { date: string; onChoose: (reaso
 }
 
 function describe(option: UseUpOption, date: string, recipeName: string, names: Map<number, string>): string {
+  if (option.type === 'side') {
+    return `Add ${names.get(option.recipeId) ?? 'a side'} to ${option.date === date ? 'that meal' : `${weekday(option.date)}'s meal`}`;
+  }
   if (option.type === 'move') return `Cook ${recipeName} on ${weekday(option.date)} instead`;
   if (option.type === 'replace') {
     return `Cook ${recipeName} on ${weekday(option.date)}, and push ${names.get(option.displacedRecipeId) ?? 'that meal'} to next week`;
@@ -408,7 +471,7 @@ function UseUp({ slot, recipeName, change }: { slot: Slot; recipeName: string; c
                   await api(mealPath(slot, '/use-up/apply'), 'POST', {
                     type: option.type,
                     ...('date' in option && { date: option.date }),
-                    ...(option.type === 'recipe' && { recipeId: option.recipeId }),
+                    ...('recipeId' in option && { recipeId: option.recipeId }),
                   });
                   await reload();
                 })

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Admin } from './Admin.tsx';
 import { api } from './api.ts';
 import { authEnabled } from './auth.ts';
-import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, weekdayName } from './format.ts';
+import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, PROVIDES, weekdayName } from './format.ts';
 import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
 import { RecipePicker } from './RecipePicker.tsx';
 import { attempt } from './toast.ts';
@@ -58,12 +58,13 @@ function HouseholdForm({ household, change }: { household: Household; change: Ch
   const [name, setName] = useState(household.name);
   const [servings, setServings] = useState(household.defaultServings);
   const [mealTypes, setMealTypes] = useState(household.mealTypes);
+  const [components, setComponents] = useState(household.mealComponents);
   return (
     <form
       className="card"
       onSubmit={(event) => {
         event.preventDefault();
-        void change(() => api('/household', 'PATCH', { name: name.trim(), defaultServings: servings, mealTypes }));
+        void change(() => api('/household', 'PATCH', { name: name.trim(), defaultServings: servings, mealTypes, mealComponents: components }));
       }}
     >
       <h2>Household</h2>
@@ -92,6 +93,27 @@ function HouseholdForm({ household, change }: { household: Household; change: Ch
             {label(mealType)}
           </label>
         ))}
+      </fieldset>
+      <fieldset>
+        <legend>A meal should include</legend>
+        <div className="row">
+          {PROVIDES.map((component) => (
+            <label key={component} className="toggle">
+              <input
+                type="checkbox"
+                checked={components.includes(component)}
+                disabled={components.length === 1 && components[0] === component}
+                onChange={(event) =>
+                  setComponents(
+                    PROVIDES.filter((option) => (option === component ? event.target.checked : components.includes(option))),
+                  )
+                }
+              />
+              {component === 'veg' ? 'Vegetable' : label(component)}
+            </label>
+          ))}
+        </div>
+        <small>Cumin fills gaps with sides. Turn off Carb for low-carb plans.</small>
       </fieldset>
       <button>Save</button>
     </form>

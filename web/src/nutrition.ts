@@ -1,7 +1,7 @@
 import type { Nutrition } from './types.ts';
 
 type Nourishing = { nutrition: Nutrition | null };
-type PlannedMeal = { status: 'planned' | 'made' | 'deferred'; recipe: Nourishing | null };
+type PlannedMeal = { status: 'planned' | 'made' | 'deferred'; recipe: Nourishing | null; sides: Nourishing[] };
 
 export type Total = { kcal: number; proteinG: number; carbsG: number; fatG: number; partial: boolean };
 
@@ -36,7 +36,10 @@ export function servingFacts(perServing: Nutrition['perServing']): string {
 }
 
 function eatenRecipes(meals: PlannedMeal[]): Nourishing[] {
-  return meals.flatMap((meal) => (meal.recipe && meal.status !== 'deferred' ? [meal.recipe] : []));
+  return meals.flatMap((meal) => {
+    if (meal.status === 'deferred') return [];
+    return meal.recipe ? [meal.recipe, ...meal.sides] : meal.sides;
+  });
 }
 
 export function dayTotal(meals: PlannedMeal[]): Total | null {

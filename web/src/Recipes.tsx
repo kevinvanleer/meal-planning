@@ -1,12 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
-import { label, MEAL_TYPES, shortDate } from './format.ts';
+import { label, MEAL_TYPES, PROVIDES, shortDate } from './format.ts';
 import { addJob, importJob, onRecipesChanged, recipesChanged, suggestJob } from './jobs.ts';
 import type { Candidate, Job } from './jobs.ts';
 import { caloriesLabel, isPartialEstimate, servingFacts, usableNutrition } from './nutrition.ts';
-import { quickFacts, tagSummary } from './RecipePicker.tsx';
+import { ProvidesTags, quickFacts, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
-import type { MealType, Recipe, RecipeDetail, Tag } from './types.ts';
+import type { Course, MealType, Recipe, RecipeDetail, Tag } from './types.ts';
 import { Chips, Modal, Pending, useBusy, useLoad } from './ui.tsx';
 
 const open = (id: number) => {
@@ -14,6 +14,14 @@ const open = (id: number) => {
 };
 
 const GeneratedBadge = () => <span className="badge">Written by Cumin</span>;
+
+const SideBadge = () => <span className="badge">Side</span>;
+
+const COURSE_FILTERS = [
+  ['all', 'All'],
+  ['main', 'Mains'],
+  ['side', 'Sides'],
+] as const;
 
 const useJob = <T,>(job: Job<T>) => useSyncExternalStore(job.subscribe, job.get);
 
@@ -50,12 +58,15 @@ function search() {
 export function Recipes() {
   const { data, error, reload } = useLoad(() => api<{ recipes: Recipe[] }>('/recipes'), 'recipes');
   const [query, setQuery] = useState('');
+  const [course, setCourse] = useState<Course | 'all'>('all');
   const [adding, setAdding] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const searching = useJob(suggestJob).since !== null;
   useEffect(() => onRecipesChanged(() => void reload()), [reload]);
-  const matches = data?.recipes.filter((recipe) =>
-    `${recipe.name} ${tagSummary(recipe)}`.toLowerCase().includes(query.trim().toLowerCase()),
+  const matches = data?.recipes.filter(
+    (recipe) =>
+      (course === 'all' || recipe.course === course) &&
+      `${recipe.name} ${tagSummary(recipe)}`.toLowerCase().includes(query.trim().toLowerCase()),
   );
 
   return (
@@ -69,16 +80,25 @@ export function Recipes() {
       </div>
       <small>Each search for suggestions uses one of this month's imports.</small>
       <input type="search" aria-label="Search recipes" placeholder="Search recipes" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div className="chips filters">
+        {COURSE_FILTERS.map(([value, title]) => (
+          <button key={value} className="chip" aria-pressed={course === value} onClick={() => setCourse(value)}>
+            {title}
+          </button>
+        ))}
+      </div>
       {!matches && <Pending error={error} retry={reload} />}
       {data?.recipes.length === 0 && <p className="status muted">No recipes yet. Add a link, a photo, or type one in.</p>}
-      {data && data.recipes.length > 0 && matches?.length === 0 && <p className="status muted">Nothing matches "{query}".</p>}
+      {data && data.recipes.length > 0 && matches?.length === 0 && <p className="status muted">{query ? `Nothing matches "${query}".` : `No ${course}s yet.`}</p>}
       <ul className="list">
         {matches?.map((recipe) => (
           <li key={recipe.id} className={`card${recipe.active ? '' : ' inactive'}`}>
             <a className="recipe-row" href={`#recipes/${recipe.id}`}>
               <span className="dish">{recipe.name}</span>
+              {recipe.course === 'side' && <SideBadge />}
               {recipe.generated && <GeneratedBadge />}
               <span className="muted">{quickFacts(recipe)}</span>
+              <ProvidesTags recipe={recipe} />
               <span className="muted">
                 {recipe.rating && <span className="stars">{'★'.repeat(recipe.rating)} </span>}
                 {recipe.lastCooked ? `Last cooked ${shortDate(recipe.lastCooked)}` : 'Not cooked yet'}
@@ -103,6 +123,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [lines, setLines] = useState('');
   const [instructions, setInstructions] = useState('');
   const [wish, setWish] = useState('');
+  const [wishCourse, setWishCourse] = useState<Course>('main');
 
   useEffect(() => addJob.watch(), []);
   useEffect(() => {
@@ -134,7 +155,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const write = () =>
     save(
       '/recipes/generate',
-      { request: wish.trim() },
+      { request: wish.trim(), course: wishCourse },
       'Writing your recipe. This takes about 20 seconds.',
       (failure) =>
         failure instanceof ApiError && failure.code === 'no_recipe'
@@ -198,6 +219,13 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
           />
           <small>Uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
         </label>
+        <div className="chips" role="group" aria-label="Main or side">
+          {(['main', 'side'] as const).map((value) => (
+            <button type="button" key={value} className="chip" aria-pressed={wishCourse === value} onClick={() => setWishCourse(value)}>
+              {label(value)}
+            </button>
+          ))}
+        </div>
         <button disabled={busy}>Write recipe</button>
       </form>
       <details>
@@ -268,6 +296,7 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
             <p>
               <strong>{recipe.name}</strong>
             </p>
+            {recipe.course === 'side' && <SideBadge />}
             {recipe.generated && <GeneratedBadge />}
             <p className="muted">
               {[
@@ -313,11 +342,20 @@ function Suggestions({ onClose }: { onClose: () => void }) {
       {result?.empty && (
         <p className="muted">No new suggestions this time. Add more cuisines in Settings, or use "Write me one" under Add recipe.</p>
       )}
-      <ul className="list">
-        {result?.candidates.map((candidate) => (
-          <Suggestion key={candidate.url} candidate={candidate} />
-        ))}
-      </ul>
+      {(['main', 'side'] as const).map((course) => {
+        const group = result?.candidates.filter((candidate) => (candidate.course === 'side') === (course === 'side'));
+        if (!group?.length) return null;
+        return (
+          <section key={course}>
+            <h3>{label(course)}s</h3>
+            <ul className="list">
+              {group.map((candidate) => (
+                <Suggestion key={candidate.url} candidate={candidate} />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
       {since === null && (result || error) && (
         <>
           <button className="wide" onClick={() => void search()}>
@@ -441,6 +479,33 @@ export function RecipeView({ id }: { id: number }) {
         />
       </fieldset>
       <section className="card">
+        <label>
+          Served as
+          <select value={recipe.course} disabled={busy} onChange={(event) => void patch({ course: event.target.value })}>
+            <option value="main">Main dish</option>
+            <option value="side">Side dish</option>
+          </select>
+        </label>
+        <div className="row" role="group" aria-label="This dish provides">
+          <span>This dish provides</span>
+          {PROVIDES.map((component) => (
+            <label key={component} className="toggle">
+              <input
+                type="checkbox"
+                checked={recipe.provides.includes(component)}
+                disabled={busy}
+                onChange={(event) =>
+                  void patch({
+                    provides: PROVIDES.filter((option) =>
+                      option === component ? event.target.checked : recipe.provides.includes(option),
+                    ),
+                  })
+                }
+              />
+              {label(component)}
+            </label>
+          ))}
+        </div>
         <label className="toggle">
           <input type="checkbox" checked={recipe.shared} disabled={busy} onChange={(event) => void patch({ shared: event.target.checked })} />
           Share with other families
@@ -453,10 +518,6 @@ export function RecipeView({ id }: { id: number }) {
         <label className="toggle">
           <input type="checkbox" checked={vouched} disabled={busy} onChange={(event) => void patch({ householdOk: event.target.checked })} />
           OK for our household, whatever the allergen check says
-        </label>
-        <label className="toggle">
-          <input type="checkbox" checked={recipe.completeMeal} disabled={busy} onChange={(event) => void patch({ completeMeal: event.target.checked })} />
-          Already includes a vegetable
         </label>
       </section>
       {allergens.length > 0 && (

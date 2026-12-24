@@ -9,6 +9,7 @@ export type Household = {
   cuisines: string[];
   tasteText: string | null;
   mealTypes: MealType[];
+  mealComponents: Provides[];
 };
 
 export type Member = { id: number; name: string; restrictions: string[]; usuallyEats: boolean };
@@ -16,6 +17,10 @@ export type Member = { id: number; name: string; restrictions: string[]; usually
 export type Account = { user: User; household: Household | null; members: Member[]; admin: boolean };
 
 export type Tag = { kind: string; value: string; confidence: number | null; verified: boolean };
+
+export type Course = 'main' | 'side';
+
+export type Provides = 'protein' | 'carb' | 'veg';
 
 export type Nutrition = {
   perServing: { kcal: number; proteinG: number; fatG: number; carbsG: number; fiberG: number; sodiumMg: number };
@@ -31,6 +36,8 @@ export type Recipe = {
   active: boolean;
   completeMeal: boolean;
   mealTypes: MealType[];
+  course: Course;
+  provides: Provides[];
   nutrition: Nutrition | null;
   shared: boolean;
   generated: boolean;
@@ -53,6 +60,8 @@ export type Meal = {
   status: 'planned' | 'made' | 'deferred';
   headcount: number | null;
   recipe: Recipe | null;
+  sides: Recipe[];
+  missing: Provides[];
 };
 
 export type Day = { date: string; meals: Meal[] };
@@ -66,6 +75,7 @@ export type UseUpOption = {
   | { type: 'move'; date: string }
   | { type: 'replace'; date: string; displacedRecipeId: number; displacedTo: string }
   | { type: 'recipe'; date: string; recipeId: number }
+  | { type: 'side'; date: string; recipeId: number }
   | { type: 'carry_over' }
 );
 
