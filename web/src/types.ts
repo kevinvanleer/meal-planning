@@ -1,11 +1,14 @@
 export type User = { id: number; email: string; displayName: string | null; householdId: number | null };
 
+export type MealType = 'breakfast' | 'lunch' | 'dinner';
+
 export type Household = {
   id: number;
   name: string;
   defaultServings: number;
   cuisines: string[];
   tasteText: string | null;
+  mealTypes: MealType[];
 };
 
 export type Member = { id: number; name: string; restrictions: string[]; usuallyEats: boolean };
@@ -13,6 +16,11 @@ export type Member = { id: number; name: string; restrictions: string[]; usually
 export type Account = { user: User; household: Household | null; members: Member[] };
 
 export type Tag = { kind: string; value: string; confidence: number | null; verified: boolean };
+
+export type Nutrition = {
+  perServing: { kcal: number; proteinG: number; fatG: number; carbsG: number; fiberG: number; sodiumMg: number };
+  coverage: number;
+};
 
 export type Recipe = {
   id: number;
@@ -22,6 +30,8 @@ export type Recipe = {
   rating: number | null;
   active: boolean;
   completeMeal: boolean;
+  mealTypes: MealType[];
+  nutrition: Nutrition | null;
   shared: boolean;
   generated: boolean;
   lastCooked: string | null;
@@ -38,13 +48,14 @@ export type RecipeDetail = Recipe & {
 export type Meal = {
   id: number;
   date: string;
+  mealType: MealType;
   offReason: string | null;
   status: 'planned' | 'made' | 'deferred';
   headcount: number | null;
   recipe: Recipe | null;
 };
 
-export type Day = { date: string; meal: Meal | null };
+export type Day = { date: string; meals: Meal[] };
 
 export type Week = { weekStart: string; days: Day[] };
 
@@ -83,6 +94,7 @@ export type GroceryList = {
 
 export type TemplateDay = {
   weekday: number;
+  mealType: MealType;
   kind: 'free' | 'tag' | 'recipe' | 'off';
   tagKind: string | null;
   tagValue: string | null;

@@ -300,12 +300,24 @@ progress {
   border: 2px solid var(--accent);
 }
 
-.day.over {
+.day.over,
+.meal.over {
   background: var(--tint);
 }
 
-.day.done .dish {
+.day.done .dish,
+.meal.done .dish {
   color: var(--muted);
+}
+
+.meal {
+  border-top: 1px solid var(--line);
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+}
+
+.meal h3 {
+  margin: 0;
 }
 
 .dish {
