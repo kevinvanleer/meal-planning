@@ -44,9 +44,7 @@ export function followsLines(items: Answers['ingredients'], lineCount: number): 
 function answersSchema(lineCount: number) {
   return z.object({
     ...answerFields,
-    ingredients: answerFields.ingredients
-      .length(lineCount)
-      .refine((items) => followsLines(items, lineCount), 'ingredients must follow line order'),
+    ingredients: answerFields.ingredients.refine((items) => followsLines(items, lineCount), 'ingredients must follow line order'),
   });
 }
 
