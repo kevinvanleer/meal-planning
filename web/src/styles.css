@@ -1,5 +1,9 @@
 :root {
   color-scheme: light dark;
+  --space-1: 0.5rem;
+  --space-2: 0.75rem;
+  --space-3: 1rem;
+  --space-4: 1.5rem;
   --bg: #faf6ef;
   --surface: #ffffff;
   --text: #241f18;
@@ -42,7 +46,8 @@ body {
 main {
   max-width: 40rem;
   margin: 0 auto;
-  padding: 1rem 1rem calc(6rem + env(safe-area-inset-bottom));
+  padding: calc(var(--space-3) + env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right))
+    calc(6rem + env(safe-area-inset-bottom)) max(var(--space-3), env(safe-area-inset-left));
 }
 
 main.center {
@@ -61,12 +66,17 @@ h1 {
 
 h2 {
   font-size: 1.1rem;
-  margin: 0.5rem 0;
+  margin: var(--space-4) 0 var(--space-2);
+}
+
+.card > h2:first-child,
+dialog h2 {
+  margin-top: 0;
 }
 
 h3 {
   font-size: 1rem;
-  margin: 0.75rem 0 0.25rem;
+  margin: var(--space-3) 0 var(--space-1);
 }
 
 p {
@@ -236,8 +246,8 @@ fieldset {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
-  padding: 0.9rem;
-  margin: 0.75rem 0;
+  padding: var(--space-3);
+  margin: var(--space-3) 0;
 }
 
 .notice {
@@ -367,11 +377,6 @@ progress {
   font-weight: 600;
   padding: 0.35rem 0;
   color: var(--text);
-}
-
-dialog > label,
-dialog > details {
-  margin-top: 0.75rem;
 }
 
 .stars {
@@ -671,4 +676,51 @@ a.button {
   padding: 0.65rem 0.9rem;
   text-align: center;
   text-decoration: none;
+}
+
+main > small {
+  margin: var(--space-2) 0;
+}
+
+a.dish {
+  min-height: 44px;
+  align-content: center;
+}
+
+.back,
+.option > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+dialog {
+  max-height: calc(100dvh - 2rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+
+dialog > header {
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+dialog > header h2 {
+  margin-bottom: 0;
+}
+
+dialog > form,
+dialog > label,
+dialog > details {
+  margin-top: var(--space-4);
+}
+
+.recipe-row {
+  gap: 0.35rem;
+}
+
+[aria-label='This dish provides'] {
+  margin-top: var(--space-2);
+}
+
+.template-day {
+  padding: var(--space-2) 0;
 }
