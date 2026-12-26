@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from './api.ts';
-import { attempt } from './toast.ts';
-import { Pending, useBusy, useLoad } from './ui.tsx';
+import { attempt, toast } from './toast.ts';
+import { Modal, Pending, useBusy, useLoad } from './ui.tsx';
 
 type Invite = { email: string; createdAt: string };
 
@@ -14,11 +14,12 @@ type HouseholdRow = {
   importCapMonthly: number;
 };
 
-export function Admin() {
+export function Admin({ ownHouseholdId }: { ownHouseholdId: number }) {
   const invites = useLoad(() => api<{ invites: Invite[] }>('/admin/invites'), 'admin-invites');
   const households = useLoad(() => api<{ households: HouseholdRow[] }>('/admin/households'), 'admin-households');
   const [email, setEmail] = useState('');
   const [busy, run] = useBusy();
+  const [resetting, setResetting] = useState<HouseholdRow | null>(null);
 
   const change = (work: () => Promise<unknown>) =>
     run(async () => {
@@ -83,10 +84,55 @@ export function Admin() {
                 People {household.users} · Recipes {household.recipes} · Imports {household.importsThisMonth} /{' '}
                 {household.importCapMonthly}
               </span>
+              {household.id !== ownHouseholdId && (
+                <button className="quiet danger" aria-label={`Reset ${household.name}`} onClick={() => setResetting(household)}>
+                  Reset
+                </button>
+              )}
             </li>
           ))}
         </ul>
       </div>
+      {resetting && (
+        <ResetDialog
+          household={resetting}
+          onClose={() => setResetting(null)}
+          onReset={() => {
+            setResetting(null);
+            void run(async () => {
+              if (await attempt(() => api(`/admin/households/${resetting.id}`, 'DELETE'))) toast(`${resetting.name} was reset`);
+              await households.reload();
+              await invites.reload();
+            });
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+function ResetDialog({ household, onClose, onReset }: { household: HouseholdRow; onClose: () => void; onReset: () => void }) {
+  const [typed, setTyped] = useState('');
+  return (
+    <Modal title={`Reset ${household.name}`} onClose={onClose}>
+      <p>
+        This permanently deletes the recipes, plans, grocery lists and members of <strong>{household.name}</strong> and sends its
+        people back to setup. It cannot be undone.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (typed.trim() === household.name.trim()) onReset();
+        }}
+      >
+        <label>
+          Type the household's name to confirm
+          <input autoComplete="off" value={typed} onChange={(event) => setTyped(event.target.value)} />
+        </label>
+        <button className="danger" disabled={typed.trim() !== household.name.trim()}>
+          Reset this household
+        </button>
+      </form>
+    </Modal>
   );
 }

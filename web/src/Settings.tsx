@@ -3,6 +3,8 @@ import { Admin } from './Admin.tsx';
 import { api } from './api.ts';
 import { authEnabled } from './auth.ts';
 import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, PROVIDES, weekdayName } from './format.ts';
+import { Choices } from './Interview.tsx';
+import { repeatOptions, repeatWeeksOf } from './interview.ts';
 import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
 import { RecipePicker } from './RecipePicker.tsx';
 import { attempt } from './toast.ts';
@@ -33,6 +35,7 @@ export function Settings({ account, reload, onSignOut }: { account: Account; rel
         ))}
         <NewMember add={(draft) => change(() => api('/members', 'POST', draft))} />
       </section>
+      <Repeats household={account.household!} change={change} />
       <Tastes household={account.household!} change={change} />
       <Template mealTypes={account.household!.mealTypes} />
       <Pantry />
@@ -47,7 +50,7 @@ export function Settings({ account, reload, onSignOut }: { account: Account; rel
       ) : (
         <p className="muted">Local development: signed in as {account.user.email}</p>
       )}
-      {account.admin && <Admin />}
+      {account.admin && <Admin ownHouseholdId={account.household!.id} />}
     </>
   );
 }
@@ -117,6 +120,22 @@ function HouseholdForm({ household, change }: { household: Household; change: Ch
       </fieldset>
       <button>Save</button>
     </form>
+  );
+}
+
+function Repeats({ household, change }: { household: Household; change: Change }) {
+  const weeks = repeatWeeksOf(household.preferences);
+  return (
+    <section className="card">
+      <h2>How soon can a dinner come back?</h2>
+      <Choices
+        options={repeatOptions(weeks)}
+        value={weeks}
+        onChange={(repeatWeeks) =>
+          void change(() => api('/household', 'PATCH', { preferences: { ...household.preferences, repeatWeeks } }))
+        }
+      />
+    </section>
   );
 }
 

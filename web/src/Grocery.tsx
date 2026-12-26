@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage, request } from './api.ts';
-import { AISLES, amount, label } from './format.ts';
+import { AISLES, amount, isAutoPlanned, label } from './format.ts';
+import { share, sharedSince } from './jobs.ts';
 import { overlay } from './queue.ts';
 import { flushQueue, isStalled, onSync, queueCheck, queuedOps } from './sync.ts';
 import { attempt, toast } from './toast.ts';
 import type { GroceryItem, GroceryLine, GroceryList } from './types.ts';
-import { Pending, useBusy, WeekNav } from './ui.tsx';
+import { Pending, PlanningWeek, useBusy, WeekNav } from './ui.tsx';
 
 const POLL_MS = 5000;
 
@@ -15,6 +16,8 @@ function useGroceryList(monday: string) {
   const [, setSyncTick] = useState(0);
   const etag = useRef<{ monday: string; value: string | null }>({ monday, value: null });
   const writes = useRef(0);
+  const first = useRef<string | null>(null);
+  const loaded = useRef<string | null>(null);
 
   const poll = useCallback(async () => {
     const started = writes.current;
@@ -24,6 +27,7 @@ function useGroceryList(monday: string) {
       if (response.status !== 304 && started === writes.current) {
         const next = (await response.json()) as GroceryList;
         etag.current = { monday, value: response.headers.get('ETag') };
+        loaded.current = monday;
         setList(next);
       }
       setError(undefined);
@@ -41,10 +45,15 @@ function useGroceryList(monday: string) {
 
   useEffect(() => {
     etag.current = { monday, value: null };
-    const tick = () => {
-      if (document.visibilityState === 'visible') void poll();
+    const tick = async () => {
+      if (document.visibilityState !== 'visible' || first.current === monday) return;
+      if (loaded.current === monday) return poll();
+      first.current = monday;
+      if (isAutoPlanned(monday)) await share(`week:${monday}`, () => api(`/weeks/${monday}`)).catch(() => {});
+      await poll();
+      first.current = null;
     };
-    tick();
+    void tick();
     const timer = setInterval(tick, POLL_MS);
     document.addEventListener('visibilitychange', tick);
     return () => {
@@ -105,7 +114,6 @@ export function Grocery({ monday, onWeek, userId }: { monday: string; onWeek: (m
       }
     });
 
-  const rebuild = () => void change(() => api(`/weeks/${monday}/grocery/rebuild`, 'POST'));
   const remaining = list?.items.filter((item) => !item.checked).length ?? 0;
 
   return (
@@ -118,7 +126,11 @@ export function Grocery({ monday, onWeek, userId }: { monday: string; onWeek: (m
         </p>
       )}
       {!list ? (
-        <Pending error={error} retry={refresh} />
+        !error && isAutoPlanned(monday) ? (
+          <PlanningWeek key={monday} since={sharedSince(`week:${monday}`) ?? Date.now()} />
+        ) : (
+          <Pending error={error} retry={refresh} />
+        )
       ) : (
         <>
           {list.shoppedAt && (
@@ -150,14 +162,7 @@ export function Grocery({ monday, onWeek, userId }: { monday: string; onWeek: (m
             </section>
           )}
           {list.items.length === 0 ? (
-            <div className="status">
-              <p>No items yet. Plan some meals, then build the list from the plan.</p>
-              {!list.shoppedAt && (
-                <button className="primary" disabled={busy} onClick={rebuild}>
-                  Build from plan
-                </button>
-              )}
-            </div>
+            <p className="status muted">No items yet. They appear here as soon as meals are planned.</p>
           ) : (
             <div className="row spread">
               <span className="muted">{remaining ? `${remaining} to get` : 'All picked up'}</span>
@@ -184,11 +189,6 @@ export function Grocery({ monday, onWeek, userId }: { monday: string; onWeek: (m
           })}
           <AddItem busy={busy} add={(body) => change(() => api(`/weeks/${monday}/grocery/items`, 'POST', body))} />
           <div className="stack">
-            {list.items.length > 0 && !list.shoppedAt && (
-              <button disabled={busy} onClick={rebuild}>
-                Rebuild from plan
-              </button>
-            )}
             {(list.items.length > 0 || list.shoppedAt) && (
               <button
                 className={list.shoppedAt ? '' : 'primary'}
@@ -239,7 +239,9 @@ function Item({
               onClick={() =>
                 void change(async () => {
                   await api(`/pantry/${item.ingredientId}`, 'PUT');
-                  await api(`/grocery/items/${item.id}`, 'DELETE');
+                  await api(`/grocery/items/${item.id}`, 'DELETE').catch((failure) => {
+                    if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
+                  });
                 })
               }
             >

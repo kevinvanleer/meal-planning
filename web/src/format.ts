@@ -57,6 +57,9 @@ export function today(): string {
 
 export const mondayOf = (date: string) => addDays(date, -((toDate(date).getUTCDay() + 6) % 7));
 
+export const plannedWeeks = () => [0, 7, 14].map((days) => addDays(mondayOf(today()), days));
+export const isAutoPlanned = (monday: string) => plannedWeeks().includes(monday);
+
 const format = (date: string, options: Intl.DateTimeFormatOptions) =>
   toDate(date).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
 

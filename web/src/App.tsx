@@ -125,7 +125,7 @@ function Home() {
       <main>
         {tab === 'plan' && <Plan monday={monday} onWeek={setMonday} household={account.household} />}
         {tab === 'grocery' && <Grocery monday={monday} onWeek={setMonday} userId={account.user.id} />}
-        {tab === 'recipes' && (second ? <RecipeView key={second} id={Number(second)} /> : <Recipes />)}
+        {tab === 'recipes' && (second ? <RecipeView key={second} id={Number(second)} mealTypes={account.household.mealTypes} /> : <Recipes mealTypes={account.household.mealTypes} />)}
         {tab === 'settings' && <Settings account={account} reload={load} onSignOut={() => void signOut()} />}
       </main>
       <nav className="tabs" aria-label="Sections">

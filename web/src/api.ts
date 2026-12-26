@@ -74,6 +74,8 @@ const MESSAGES: Record<string, string> = {
   not_configured: "Instacart isn't set up yet.",
   cannot_remove_self: "You can't remove your own invite.",
   body_too_large: 'That is too much text to save.',
+  own_household: "You can't reset your own household.",
+  week_out_of_range: 'Cumin can only plan from this week up to eight weeks ahead.',
   nothing_to_buy: 'Everything on the list is already checked off.',
   already_invited: 'That address already has an invite.',
   already_member: 'That person already uses Cumin.',

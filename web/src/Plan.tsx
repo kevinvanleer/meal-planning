@@ -1,18 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import { api, ApiError } from './api.ts';
-import { label, MEAL_TYPES, needs, OFF_REASONS, shortDate, today, weekday } from './format.ts';
+import { addDays, isAutoPlanned, label, MEAL_TYPES, mondayOf, needs, OFF_REASONS, plannedWeeks, shortDate, today, weekday } from './format.ts';
 import { caloriesLabel, dailyAverage, dayTotal, totalFacts } from './nutrition.ts';
 import type { Total } from './nutrition.ts';
+import { forget, planAhead, share, sharedSince } from './jobs.ts';
 import { RecipePicker, tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
 import type { Day, Household, Meal, MealType, Provides, Recipe, UseUpOption, Week } from './types.ts';
-import { Modal, Pending, useBusy, useLoad, WeekNav } from './ui.tsx';
+import { Modal, Pending, PlanningWeek, useBusy, useLoad, Waiting, WeekNav } from './ui.tsx';
 
 type Change = (work: () => Promise<unknown>) => Promise<void>;
 type Slot = { date: string; mealType: MealType };
 
 const MAX_SIDES = 4;
+const MAX_WEEKS_AHEAD = 8;
 
 const mealPath = ({ date, mealType }: Slot, action = '') => `/meals/${date}${action}?mealType=${mealType}`;
 
@@ -25,8 +27,18 @@ export function Plan({
   onWeek: (monday: string) => void;
   household: Household;
 }) {
-  const { data: week, error, reload } = useLoad(() => api<Week>(`/weeks/${monday}`), monday);
+  const readKey = `week:${monday}`;
+  const autoPlanned = isAutoPlanned(monday);
+  const fillable = monday > plannedWeeks()[2]! && monday <= addDays(mondayOf(today()), 7 * MAX_WEEKS_AHEAD);
+  const { data: week, error, reload } = useLoad(
+    () => share(readKey, () => api<Week>(`/weeks/${monday}`)),
+    monday,
+  );
   const [busy, run] = useBusy();
+  const currentShown = week?.weekStart === mondayOf(today());
+  useEffect(() => {
+    if (currentShown) void planAhead(plannedWeeks().slice(1), (next) => api<Week>(`/weeks/${next}`));
+  }, [currentShown]);
   const [moving, setMoving] = useState<Slot | null>(null);
   const [picking, setPicking] = useState<Slot | null>(null);
   const [offFor, setOffFor] = useState<Slot | null>(null);
@@ -42,12 +54,25 @@ export function Plan({
   const change: Change = (work) =>
     run(async () => {
       await attempt(work);
+      forget(readKey);
       await reload();
     });
   const fill = async () => {
     const filled = await api<Week>(`/weeks/${monday}/generate`, 'POST');
     if (filled.days.some(hasOpenSlot)) toast('Some days are still empty. Add more recipes to fill them.');
   };
+  const replanKey = `replan:${monday}`;
+  const [replanning, setReplanning] = useState(() => sharedSince(replanKey));
+  const replan = async () => {
+    const work = share(replanKey, () => api<Week>(`/weeks/${monday}/generate`, 'POST'));
+    setReplanning(sharedSince(replanKey));
+    await change(() => work);
+    setReplanning(null);
+  };
+  useEffect(() => {
+    if (sharedSince(replanKey) !== null) void replan();
+  }, [replanKey]);
+  const clearable = planned.some((meal) => meal.auto && meal.status === 'planned' && meal.date >= today());
   const swap = (from: Slot, to: Slot) => {
     setMoving(null);
     if (from.mealType !== to.mealType || from.date === to.date) return;
@@ -66,16 +91,27 @@ export function Plan({
       />
       {error && week && <p className="notice" role="alert">{error}</p>}
       {!week ? (
-        <Pending error={error} retry={reload} />
+        !error && autoPlanned ? (
+          <PlanningWeek key={monday} since={sharedSince(readKey) ?? Date.now()} />
+        ) : (
+          <Pending
+            error={error && !navigator.onLine ? "You're offline, and this week hasn't been loaded on this phone, so it can't be planned yet." : error}
+            retry={reload}
+          />
+        )
       ) : (
         <>
-          {week.days.some(hasOpenSlot) && (
+          {week.note && <p className="muted">{week.note}</p>}
+          {replanning !== null && <Waiting since={replanning}>Cumin is planning your week…</Waiting>}
+          {autoPlanned && planned.length === 0 && (
+            <p className="muted">
+              Nothing planned. Choose a recipe for a night, or <a href="#recipes">add more recipes</a>.
+            </p>
+          )}
+          {!autoPlanned && fillable && week.days.some(hasOpenSlot) && (
             <button className="primary wide" disabled={busy} onClick={() => void change(fill)}>
               Fill empty days
             </button>
-          )}
-          {planned.length === 0 && (
-            <p className="muted">Nothing planned yet. Fill the week, or choose a recipe for a day.</p>
           )}
           {moving && (
             <div className="notice row spread">
@@ -85,7 +121,9 @@ export function Plan({
           )}
           {average && <small>Average day, per person: {totalFacts(average)}</small>}
           <ul className="days" aria-busy={busy}>
-            {week.days.map(({ date, meals }) => (
+            {week.days
+              .filter(({ date, meals }) => meals.length > 0 || !(autoPlanned && date < today()))
+              .map(({ date, meals }) => (
               <DayCard key={date} date={date} labelled={labelled} total={dayTotal(meals)}>
                 {MEAL_TYPES.filter(
                   (mealType) => household.mealTypes.includes(mealType) || meals.some((meal) => meal.mealType === mealType),
@@ -109,6 +147,32 @@ export function Plan({
               </DayCard>
             ))}
           </ul>
+          {autoPlanned && (
+            <div className="stack">
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm("Plan this week again? Cumin's picks from today are replaced. Meals you chose stay.")) void replan();
+                }}
+              >
+                Plan this week again
+              </button>
+              {clearable && (
+                <button
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm('Clears the meals Cumin picked for this week. Meals you chose stay. You can pick each night yourself or plan the week again.')) {
+                      void change(() => api(`/weeks/${monday}/clear`, 'POST'));
+                    }
+                  }}
+                >
+                  Clear Cumin's picks
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
       {picking && (

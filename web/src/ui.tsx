@@ -40,6 +40,31 @@ export function Pending({ error, retry }: { error?: string; retry: () => unknown
   );
 }
 
+const SLOW_MS = 1500;
+
+export function Waiting({ since, children }: { since: number; children: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <p className="notice">
+      <progress aria-label="Working" />
+      {children} <span aria-hidden="true">{Math.max(0, Math.round((now - since) / 1000))} s</span>
+    </p>
+  );
+}
+
+export function PlanningWeek({ since }: { since: number }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), Math.max(0, since + SLOW_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [since]);
+  return slow ? <Waiting since={since}>Cumin is planning your week…</Waiting> : <p className="muted status">Loading…</p>;
+}
+
 export function useBusy() {
   const [busy, setBusy] = useState(false);
   const run = useCallback(async (work: () => Promise<unknown>) => {

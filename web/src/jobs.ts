@@ -8,6 +8,8 @@ type RunOptions<T> = {
 
 export type Candidate = { title: string; url: string; summary: string; course: 'main' | 'side' };
 
+export type BuildResult = { offer: true } | { offer: false; recipes: number; planned: boolean };
+
 export function createJob<T>() {
   const idle: JobState<T> = { since: null, note: '', result: null, error: null };
   const listeners = new Set<() => void>();
@@ -35,13 +37,16 @@ export function createJob<T>() {
       generation += 1;
       set(idle);
     },
-    async run(work: () => Promise<T>, { note = '', describe, settled }: RunOptions<T>) {
+    progress(note: string) {
+      set({ ...state, note });
+    },
+    async run(work: (alive: () => boolean) => Promise<T>, { note = '', describe, settled }: RunOptions<T>) {
       if (state.since !== null) return;
       const mine = generation;
       set({ ...state, since: Date.now(), note, error: null });
       let next: JobState<T>;
       try {
-        next = { ...idle, result: await work() };
+        next = { ...idle, result: await work(() => mine === generation) };
       } catch (failure) {
         next = { ...idle, result: state.result, error: describe(failure) };
       }
@@ -56,6 +61,7 @@ export type Job<T> = ReturnType<typeof createJob<T>>;
 
 export const addJob = createJob<number>();
 export const suggestJob = createJob<{ candidates: Candidate[]; empty: boolean }>();
+export const buildJob = createJob<BuildResult>();
 
 const importJobs = new Map<string, Job<number>>();
 
@@ -76,9 +82,45 @@ export function recipesChanged(): void {
   for (const listener of recipeListeners) listener();
 }
 
+type Shared = { since: number; work: Promise<unknown> };
+
+const shared = new Map<string, Shared>();
+
+export function share<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const running = shared.get(key);
+  if (running) return running.work as Promise<T>;
+  const entry: Shared = { since: Date.now(), work: Promise.resolve() };
+  entry.work = work().finally(() => {
+    if (shared.get(key) === entry) shared.delete(key);
+  });
+  shared.set(key, entry);
+  return entry.work as Promise<T>;
+}
+
+export const sharedSince = (key: string) => shared.get(key)?.since ?? null;
+
+export const forget = (key: string) => void shared.delete(key);
+
+let readAhead: string | null = null;
+
+export async function planAhead(weeks: string[], read: (monday: string) => Promise<unknown>): Promise<void> {
+  const key = weeks.join();
+  if (readAhead === key) return;
+  readAhead = key;
+  for (const monday of weeks) {
+    if (readAhead !== key) return;
+    await share(`week:${monday}`, () => read(monday)).catch(() => {
+      if (readAhead === key) readAhead = null;
+    });
+  }
+}
+
 export function resetJobs(): void {
+  readAhead = null;
+  shared.clear();
   addJob.reset();
   suggestJob.reset();
+  buildJob.reset();
   for (const job of importJobs.values()) job.reset();
   importJobs.clear();
 }

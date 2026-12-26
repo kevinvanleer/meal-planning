@@ -10,6 +10,20 @@ export type Household = {
   tasteText: string | null;
   mealTypes: MealType[];
   mealComponents: Provides[];
+  preferences?: Preferences;
+};
+
+export type Variety = 'familiar' | 'mix' | 'adventurous';
+
+export type Preferences = {
+  proteins?: string[];
+  avoidProteins?: string[];
+  dislikes?: string[];
+  favorites?: string[];
+  maxWeeknightEffort?: number;
+  methods?: string[];
+  variety?: Variety;
+  repeatWeeks?: number;
 };
 
 export type Member = { id: number; name: string; restrictions: string[]; usuallyEats: boolean };
@@ -38,6 +52,7 @@ export type Recipe = {
   mealTypes: MealType[];
   course: Course;
   provides: Provides[];
+  weekly: boolean;
   nutrition: Nutrition | null;
   shared: boolean;
   generated: boolean;
@@ -59,6 +74,7 @@ export type Meal = {
   offReason: string | null;
   status: 'planned' | 'made' | 'deferred';
   headcount: number | null;
+  auto: boolean;
   recipe: Recipe | null;
   sides: Recipe[];
   missing: Provides[];
@@ -66,7 +82,7 @@ export type Meal = {
 
 export type Day = { date: string; meals: Meal[] };
 
-export type Week = { weekStart: string; days: Day[] };
+export type Week = { weekStart: string; days: Day[]; note: string | null };
 
 export type UseUpOption = {
   orphans: { ingredientId: number; name: string }[];

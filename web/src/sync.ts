@@ -1,5 +1,6 @@
 import { api, ApiError } from './api.ts';
 import { resetJobs } from './jobs.ts';
+import { clearPending } from './pending.ts';
 import { drain } from './queue.ts';
 import type { CheckOp, QueueStore, SendResult } from './queue.ts';
 import { toast } from './toast.ts';
@@ -66,6 +67,7 @@ export function queueCheck(op: CheckOp): void {
 export async function clearOfflineData(): Promise<void> {
   localStorage.removeItem(KEY);
   resetJobs();
+  clearPending();
   if (!('caches' in window)) return;
   const names = await caches.keys();
   await Promise.all(names.filter((name) => name.startsWith('cumin-api')).map((name) => caches.delete(name)));

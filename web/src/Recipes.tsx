@@ -1,13 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
-import { label, MEAL_TYPES, PROVIDES, shortDate } from './format.ts';
+import { label, MEAL_TYPES, PROVIDES, shortDate, weekdayName } from './format.ts';
+import { HowOften } from './HowOften.tsx';
 import { addJob, importJob, onRecipesChanged, recipesChanged, suggestJob } from './jobs.ts';
 import type { Candidate, Job } from './jobs.ts';
 import { caloriesLabel, isPartialEstimate, servingFacts, usableNutrition } from './nutrition.ts';
 import { ProvidesTags, quickFacts, tagSummary } from './RecipePicker.tsx';
+import { loadTemplate } from './template.ts';
 import { attempt, toast } from './toast.ts';
 import type { Course, MealType, Recipe, RecipeDetail, Tag } from './types.ts';
-import { Chips, Modal, Pending, useBusy, useLoad } from './ui.tsx';
+import { Chips, Modal, Pending, useBusy, useLoad, Waiting } from './ui.tsx';
+import { frequencyTag, pegsFor } from './weekly.ts';
 
 const open = (id: number) => {
   window.location.hash = `recipes/${id}`;
@@ -25,20 +28,6 @@ const COURSE_FILTERS = [
 
 const useJob = <T,>(job: Job<T>) => useSyncExternalStore(job.subscribe, job.get);
 
-function Waiting({ since, children }: { since: number; children: string }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  return (
-    <p className="notice">
-      <progress aria-label="Working" />
-      {children} <span aria-hidden="true">{Math.max(0, Math.round((now - since) / 1000))} s</span>
-    </p>
-  );
-}
-
 function search() {
   const previous = suggestJob.get().result?.candidates ?? [];
   return suggestJob.run(
@@ -55,8 +44,11 @@ function search() {
   );
 }
 
-export function Recipes() {
+export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
   const { data, error, reload } = useLoad(() => api<{ recipes: Recipe[] }>('/recipes'), 'recipes');
+  const { data: template } = useLoad(() => loadTemplate(mealTypes), `pegs:${mealTypes.join()}`);
+  const often = (recipe: Recipe) =>
+    recipe.course === 'main' ? frequencyTag(recipe.weekly, pegsFor(template ?? [], recipe.id), weekdayName) : null;
   const [query, setQuery] = useState('');
   const [course, setCourse] = useState<Course | 'all'>('all');
   const [adding, setAdding] = useState(false);
@@ -96,6 +88,7 @@ export function Recipes() {
             <a className="recipe-row" href={`#recipes/${recipe.id}`}>
               <span className="dish">{recipe.name}</span>
               {recipe.course === 'side' && <SideBadge />}
+              {often(recipe) && <span className="badge">{often(recipe)}</span>}
               {recipe.generated && <GeneratedBadge />}
               <span className="muted">{quickFacts(recipe)}</span>
               <ProvidesTags recipe={recipe} />
@@ -410,7 +403,7 @@ function Suggestion({ candidate }: { candidate: Candidate }) {
   );
 }
 
-export function RecipeView({ id }: { id: number }) {
+export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[] }) {
   const { data: recipe, error, reload } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
   const [busy, run] = useBusy();
   const patch = (body: object) =>
@@ -461,6 +454,7 @@ export function RecipeView({ id }: { id: number }) {
           Original recipe
         </a>
       )}
+      {recipe.course === 'main' && <HowOften recipe={recipe} mealTypes={mealTypes} onChange={reload} />}
       <fieldset className="rating" disabled={busy}>
         <legend>Rating</legend>
         {[1, 2, 3, 4, 5].map((value) => (
