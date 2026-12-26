@@ -20,6 +20,9 @@ export function Settings({ account, reload, onSignOut }: { account: Account; rel
   return (
     <>
       <h1>Settings</h1>
+      <p>
+        <a href="/guide.html">How to use Cumin</a>
+      </p>
       <HouseholdForm household={account.household!} change={change} />
       <section>
         <h2>People</h2>

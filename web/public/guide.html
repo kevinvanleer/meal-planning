@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to use Cumin</title>
+<style>
+:root {
+  /* layout: one reading column, 62ch, section number in the left margin on wide screens */
+  --bg: #faf6ef;
+  --surface: #ffffff;
+  --text: #241f18;
+  --muted: #6a6054;
+  --line: #e4dccd;
+  --accent: #8a5200;
+  --tint: #fbecd0;
+  --display: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --body: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #17140f;
+    --surface: #221e17;
+    --text: #f2ece1;
+    --muted: #b7ac9c;
+    --line: #3a3428;
+    --accent: #f0b04a;
+    --tint: #3b2d12;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #17140f;
+  --surface: #221e17;
+  --text: #f2ece1;
+  --muted: #b7ac9c;
+  --line: #3a3428;
+  --accent: #f0b04a;
+  --tint: #3b2d12;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--body);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+}
+main {
+  max-width: 62ch;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3rem;
+}
+header { display: flex; flex-direction: column; gap: 1rem; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(2rem, 7vw, 2.75rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.5rem; font-weight: 700; }
+h3 { font-size: 1.0625rem; font-weight: 600; font-family: var(--body); }
+p { margin: 0; }
+.lede { font-size: 1.1875rem; color: var(--muted); }
+section { display: flex; flex-direction: column; gap: 1rem; }
+.where {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.principle {
+  background: var(--tint);
+  border-radius: 14px;
+  padding: 1.25rem 1.25rem;
+  font-family: var(--display);
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.btn {
+  display: inline-block;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 0.05rem 0.45rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+dl { margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+dl > div {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+dt { font-weight: 600; }
+dd { margin: 0; color: var(--muted); }
+ol.habits { margin: 0; padding: 0; list-style: none; counter-reset: h; display: flex; flex-direction: column; gap: 1rem; }
+ol.habits li { counter-increment: h; display: grid; grid-template-columns: 2rem 1fr; gap: 0.75rem; }
+ol.habits li::before {
+  content: counter(h);
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 1.25rem;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+ol.habits strong { display: block; }
+ol.habits span { color: var(--muted); }
+.note { border-left: 3px solid var(--accent); padding-left: 1rem; color: var(--muted); }
+footer { border-top: 1px solid var(--line); padding-top: 1.5rem; color: var(--muted); font-size: 0.9375rem; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <p class="where">A guide to Cumin</p>
+  <h1>How to use Cumin</h1>
+  <p class="lede">A quick guide to what Cumin does and how to get the most out of it.</p>
+</header>
+
+<section>
+  <h2>Why Cumin</h2>
+  <p>Deciding what to make for dinner every night is more work than cooking it. Cumin plans the week and builds the grocery list so we don't have to.</p>
+  <p>The earlier version did that too, but the week couldn't be changed once it was set. This one can.</p>
+  <p class="principle">Cumin picks the meals. We change whatever we want.</p>
+</section>
+
+<section>
+  <h2>What Cumin considers when it plans</h2>
+  <p>Cumin knows who eats with us, what we cannot eat, what we like, and what we do not want. It follows these rules each time it plans a week.</p>
+  <dl>
+    <div><dt>Our recipes come first</dt><dd>A recipe one of us added, or a dish we named as a favorite, is chosen ahead of a recipe Cumin found or wrote.</dd></div>
+    <div><dt>Allergens are always checked</dt><dd>Every meal is checked against what we cannot eat and what we avoid. The check runs again after any change.</dd></div>
+    <div><dt>Dinners do not repeat too soon</dt><dd>A recipe waits a set number of weeks before it comes back, unless we have asked for it every week.</dd></div>
+    <div><dt>A meal is more than a main dish</dt><dd>Cumin aims for a protein, a carb, and a vegetable, and adds sides where something is missing.</dd></div>
+    <div><dt>Weeknights are kept simple</dt><dd>Recipes that take more effort are saved for nights with more time.</dd></div>
+  </dl>
+</section>
+
+<section>
+  <p class="where">Plan tab</p>
+  <h2>The week is planned before you open it</h2>
+  <p>There is no button to generate a plan and no empty calendar to fill in. This week and the next two are already planned. If Cumin is still working when you open it, the screen says "Cumin is planning your week…" for a few seconds.</p>
+  <p>Each night is a card. Tap the name of the dish to read the recipe. The buttons on the card do the following.</p>
+  <dl>
+    <div><dt><span class="btn">Suggest another</span></dt><dd>Replaces the meal with a different one that fits the night.</dd></div>
+    <div><dt><span class="btn">More</span></dt><dd>Moves the meal to another day, lets you choose a specific recipe, or marks the night as not cooking.</dd></div>
+    <div><dt><span class="btn">Add side</span></dt><dd>Adds a side to the meal. Cumin suggests sides that fill out the plate.</dd></div>
+    <div><dt><span class="btn">Made it</span></dt><dd>Records that we cooked the meal. What we cooked is more useful to Cumin than what was planned.</dd></div>
+  </dl>
+  <h3>A night you change stays the way you left it</h3>
+  <p>Once you swap a meal, move it, or add a side, Cumin treats that night as yours and will not change it.</p>
+  <p><span class="btn">Plan this week again</span> replaces the meals Cumin picked, from today forward, and keeps the nights you changed. Use it when the week does not look right.</p>
+  <p><span class="btn">Clear Cumin's picks</span> removes the meals Cumin picked so that you can plan the week yourself.</p>
+  <p class="note">If plans change after the shopping is done, "Use what you bought" moves a meal we already have groceries for to another night.</p>
+</section>
+
+<section>
+  <p class="where">Grocery tab</p>
+  <h2>The grocery list comes from the plan</h2>
+  <p>The list is built from the meals on the plan. When a meal changes, the list changes with it. There is nothing to build or refresh.</p>
+  <dl>
+    <div><dt>We share one list</dt><dd>Both phones show the same list. When one of us checks an item off in the store, it is checked off for the other. If we both pick up the same item, the second person is told it was already picked up.</dd></div>
+    <div><dt>Other items can be added</dt><dd>Anything that is not part of a meal can be added with the box at the top of the list.</dd></div>
+    <div><dt>Always have it</dt><dd>Mark the things we always keep in the house, such as salt and olive oil, and Cumin leaves them off the list.</dd></div>
+    <div><dt>Done shopping</dt><dd>Tap this when the shopping is finished. If the plan changes afterward, Cumin shows only what is still needed.</dd></div>
+  </dl>
+  <p>The list is designed to keep working without a signal and to catch up when the phone is back online.</p>
+</section>
+
+<section>
+  <p class="where">Recipes tab</p>
+  <h2>The recipe box</h2>
+  <p>Cumin can only plan what is in the recipe box. The more of our own food that is in it, the more the plan will look like something we would have chosen.</p>
+  <h3>Ways to add a recipe</h3>
+  <dl>
+    <div><dt>Paste a link</dt><dd>Works for most recipe sites. Some sites block it. If a link fails, use a screenshot.</dd></div>
+    <div><dt>Screenshot, PDF, or photo</dt><dd>A page from a cookbook or a handwritten card will work.</dd></div>
+    <div><dt>Write me one</dt><dd>Describe the dish and Cumin writes a recipe for our family. These are marked "Written by Cumin". They have not been tested in a kitchen, so check the times and temperatures the first time.</dd></div>
+    <div><dt>Type it in</dt><dd>For the dishes we make from memory.</dd></div>
+  </dl>
+  <h3>Two settings on each recipe</h3>
+  <p><strong>Rating.</strong> Open a recipe and rate it after we have eaten it. A low rating means the recipe is planned less often, and a high rating means it comes back more often. Honest ratings will do more to improve the plan than anything else in the app.</p>
+  <p><strong>How often.</strong> Most recipes should stay on "Let Cumin decide". Choose "Every week" for a dinner we want weekly, or choose a day of the week for a standing night such as tacos on Tuesday.</p>
+</section>
+
+<section>
+  <p class="where">Settings tab</p>
+  <h2>Settings</h2>
+  <p>Settings holds the facts Cumin plans around. Nothing here is required, and the defaults are reasonable. It only needs attention when something about our household changes.</p>
+  <dl>
+    <div><dt>People and allergens</dt><dd>Who eats, and what each person cannot have.</dd></div>
+    <div><dt>Tastes</dt><dd>Proteins we like and avoid, foods we dislike, favorite dishes, how much effort a weeknight allows, and how much variety we want.</dd></div>
+    <div><dt>A meal should include</dt><dd>Protein, carb, and vegetable. Turning one off changes how meals are put together.</dd></div>
+    <div><dt>Week template</dt><dd>Nights we do not cook, and nights with a standing meal.</dd></div>
+    <div><dt>How soon can a dinner come back?</dt><dd>The number of weeks before a recipe can repeat.</dd></div>
+  </dl>
+</section>
+
+<section>
+  <h2>Tips</h2>
+  <ol class="habits">
+    <li><div><strong>Review the week instead of planning it.</strong><span>Look it over and change the one or two nights that are off. If you end up redoing the whole week, let me know.</span></div></li>
+    <li><div><strong>Change whatever you want.</strong><span>The plan is a first draft.</span></div></li>
+    <li><div><strong>Tap "Made it" and rate the recipe.</strong><span>These are the two things Cumin learns from today.</span></div></li>
+    <li><div><strong>Add the dishes we already love.</strong><span>If Cumin never plans something we make often, it is probably not in the recipe box. Our recipes are always chosen before Cumin's.</span></div></li>
+    <li><div><strong>Shop from the list and tap "Done shopping".</strong><span>This keeps the list accurate and lets Cumin account for what we have already bought.</span></div></li>
+  </ol>
+</section>
+
+<section>
+  <h2>Still to come</h2>
+  <p>Talking to Cumin in plain words to adjust the plan, a one-tap rating after dinner, and a few new recipes each week with fuller instructions.</p>
+  <p>Let me know what doesn't work.</p>
+</section>
+
+<footer>
+  <p><a href="/">Back to Cumin</a></p>
+</footer>
+
+</main>
+</body>
+</html>
