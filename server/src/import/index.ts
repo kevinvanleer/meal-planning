@@ -7,7 +7,9 @@ import { fetchPage } from './fetch.ts';
 import { findRecipes, tasteToCuisines } from './find.ts';
 import { generateRecipe } from './generate.ts';
 import { extractJsonLd, htmlToText } from './html.ts';
+import { planDishes } from './menu.ts';
 import type { Importer } from './types.ts';
+import { proposeWeek } from './week.ts';
 
 const FILE_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic', 'image/heif']);
 
@@ -37,5 +39,7 @@ export const importer: Importer = {
   findRecipes,
   tasteToCuisines,
   generateRecipe,
+  planDishes,
+  proposeWeek,
   classify,
 };

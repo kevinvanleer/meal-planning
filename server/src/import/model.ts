@@ -2,6 +2,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type { GenerateContentConfig } from '@google/genai';
 import { z } from 'zod';
 import { ImportError } from './errors.ts';
+import type { ModelUsage } from './types.ts';
 
 export type ModelRequest = {
   tier: 'lite' | 'flash';
@@ -11,9 +12,10 @@ export type ModelRequest = {
   search?: boolean;
   thinking?: 'low';
   signal?: AbortSignal;
+  onUsage?: (usage: ModelUsage) => void;
 };
 
-export type ModelResponse = { text: string; sourceUrls: string[] };
+export type ModelResponse = { text: string; sourceUrls: string[]; usage?: ModelUsage };
 
 export type ModelCaller = (request: ModelRequest) => Promise<ModelResponse>;
 
@@ -44,10 +46,15 @@ const vertexCaller: ModelCaller = async (request) => {
     contents: [{ role: 'user', parts: [...(file ? [{ inlineData: file }] : []), { text: prompt }] }],
     config: generationConfig(request),
   });
+  const usage = response.usageMetadata;
   const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
   return {
     text: response.text ?? '',
     sourceUrls: chunks.flatMap((chunk) => (chunk.web?.uri ? [chunk.web.uri] : [])),
+    usage: {
+      inputTokens: usage?.promptTokenCount ?? 0,
+      outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
+    },
   };
 };
 
@@ -59,7 +66,9 @@ export function setModelCaller(replacement: ModelCaller | null): void {
 
 export async function callModel(request: ModelRequest): Promise<ModelResponse> {
   try {
-    return await caller(request);
+    const response = await caller(request);
+    if (response.usage) request.onUsage?.(response.usage);
+    return response;
   } catch (cause) {
     throw new ImportError('model_failed', 'The AI model call failed', { cause });
   }

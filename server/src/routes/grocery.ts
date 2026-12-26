@@ -8,6 +8,7 @@ import {
   getGroceryList,
   getItem,
   rebuildGroceryList,
+  syncUpcomingLists,
   touchList,
   touchListOfItem,
   uncheckItem,
@@ -15,7 +16,9 @@ import {
 import { fail, idSchema, mondaySchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { AISLES } from '../import/types.ts';
+import type { Importer } from '../import/types.ts';
 import { createShoppingPage } from '../instacart.ts';
+import { planBeforeReading } from '../weekPlanning.ts';
 
 const MAX_MANUAL_ITEMS = 200;
 
@@ -37,12 +40,13 @@ async function buildIfMissing(householdId: number, monday: string): Promise<void
   if (await awaitsFirstBuild(pool, householdId, monday)) await rebuild(householdId, monday);
 }
 
-export function groceryRoutes() {
+export function groceryRoutes(importer: Importer) {
   const app = new Hono<AppEnv>();
 
   app.get('/weeks/:monday/grocery', etag(), async (c) => {
     const monday = readParam(c, 'monday', mondaySchema);
     const householdId = c.get('householdId');
+    await planBeforeReading(householdId, monday, importer);
     await buildIfMissing(householdId, monday);
     return c.json(await getGroceryList(pool, householdId, monday));
   });
@@ -130,28 +134,39 @@ export function groceryRoutes() {
 
   app.put('/pantry/:ingredientId', async (c) => {
     const ingredientId = readParam(c, 'ingredientId', idSchema);
-    const { rowCount } = await pool.query(
-      `INSERT INTO pantry_staples (household_id, ingredient_id)
-       SELECT $1, i.id FROM ingredients i
-       WHERE i.id = $2 AND (
-         EXISTS (
-           SELECT 1 FROM recipe_ingredients ri JOIN recipes r ON r.id = ri.recipe_id
-           WHERE ri.ingredient_id = i.id AND r.household_id = $1)
-         OR EXISTS (
-           SELECT 1 FROM grocery_list_items gi JOIN grocery_lists l ON l.id = gi.list_id
-           WHERE gi.ingredient_id = i.id AND l.household_id = $1))
-       ON CONFLICT (household_id, ingredient_id) DO UPDATE SET ingredient_id = EXCLUDED.ingredient_id`,
-      [c.get('householdId'), ingredientId],
-    );
-    if (rowCount === 0) fail(404, 'not_found');
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const { rowCount } = await client.query(
+        `INSERT INTO pantry_staples (household_id, ingredient_id)
+         SELECT $1, i.id FROM ingredients i
+         WHERE i.id = $2 AND (
+           EXISTS (
+             SELECT 1 FROM recipe_ingredients ri JOIN recipes r ON r.id = ri.recipe_id
+             WHERE ri.ingredient_id = i.id AND r.household_id = $1)
+           OR EXISTS (
+             SELECT 1 FROM grocery_list_items gi JOIN grocery_lists l ON l.id = gi.list_id
+             WHERE gi.ingredient_id = i.id AND l.household_id = $1))
+         ON CONFLICT (household_id, ingredient_id) DO UPDATE SET ingredient_id = EXCLUDED.ingredient_id`,
+        [householdId, ingredientId],
+      );
+      if (rowCount === 0) fail(404, 'not_found');
+      await syncUpcomingLists(client, householdId);
+    });
     return c.body(null, 204);
   });
 
   app.delete('/pantry/:ingredientId', async (c) => {
-    await pool.query('DELETE FROM pantry_staples WHERE household_id = $1 AND ingredient_id = $2', [
-      c.get('householdId'),
-      readParam(c, 'ingredientId', idSchema),
-    ]);
+    const ingredientId = readParam(c, 'ingredientId', idSchema);
+    const householdId = c.get('householdId');
+    await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      await client.query('DELETE FROM pantry_staples WHERE household_id = $1 AND ingredient_id = $2', [
+        householdId,
+        ingredientId,
+      ]);
+      await syncUpcomingLists(client, householdId);
+    });
     return c.body(null, 204);
   });
 

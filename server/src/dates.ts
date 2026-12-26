@@ -1,4 +1,8 @@
 const DAY_MS = 86_400_000;
+const HOURS_BEHIND_UTC = 12;
+const HOUR_MS = 3_600_000;
+
+export const clock = { now: () => Date.now() };
 
 function toMillis(date: string): number {
   return Date.parse(`${date}T00:00:00Z`);
@@ -22,4 +26,12 @@ export function mondayOf(date: string): string {
 
 export function weekDates(monday: string): string[] {
   return Array.from({ length: 7 }, (_, index) => addDays(monday, index));
+}
+
+export function today(): string {
+  return new Date(clock.now() - HOURS_BEHIND_UTC * HOUR_MS).toISOString().slice(0, 10);
+}
+
+export function currentMonday(): string {
+  return mondayOf(today());
 }

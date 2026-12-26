@@ -17,6 +17,8 @@ export type RecipeSummary = {
   provides: Provides[];
   shared: boolean;
   generated: boolean;
+  filler: boolean;
+  weekly: boolean;
   lastCooked: string | null;
   nutrition: Nutrition | null;
   tags: { kind: string; value: string; confidence: number | null; verified: boolean }[];
@@ -40,7 +42,7 @@ export type RecipeDetail = RecipeSummary & {
 };
 
 const SUMMARY_COLUMNS = `
-  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated,
+  r.id, r.name, r.source_url AS "sourceUrl", r.servings, r.rating, r.active, r.shared, r.generated, r.filler, r.weekly,
   r.complete_meal AS "completeMeal", r.meal_types AS "mealTypes", r.course, r.provides, r.nutrition,
   (SELECT max(m.date) FROM meals m
     WHERE (m.recipe_id = r.id OR EXISTS (
@@ -156,12 +158,12 @@ export async function saveRecipe(
   db: Db,
   householdId: number,
   parsed: ParsedRecipe,
-  { shared = false, generated = false, providesChecked = true } = {},
+  { shared = false, generated = false, filler = false, providesChecked = true } = {},
 ): Promise<number> {
   const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, provides, shared, generated, meal_types, course, provides_checked_at)
+    `INSERT INTO recipes (household_id, name, source_url, servings, instructions, prep_steps, tips, provides, shared, generated, meal_types, course, provides_checked_at, filler)
      SELECT h.id, $2, $3, COALESCE($4::integer, h.default_servings), $5, $6, $7, $8, $9, $10, $11, $12,
-            CASE WHEN $13::boolean THEN now() END
+            CASE WHEN $13::boolean THEN now() END, $14
      FROM households h WHERE h.id = $1
      RETURNING id`,
     [
@@ -178,6 +180,7 @@ export async function saveRecipe(
       parsed.mealTypes,
       parsed.course,
       providesChecked,
+      filler,
     ],
   );
   const recipeId = rows[0]!.id;

@@ -20,6 +20,8 @@ export function recipe(id: number, overrides: Partial<PlanningRecipe> = {}): Pla
     name: `recipe ${id}`,
     active: true,
     rating: null,
+    filler: false,
+    weekly: false,
     lastCooked: null,
     mealTypes: ['dinner'],
     course: 'main',

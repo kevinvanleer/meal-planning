@@ -41,6 +41,7 @@ const recipePatch = z.object({
   active: z.boolean().optional(),
   completeMeal: z.boolean().optional(),
   shared: z.boolean().optional(),
+  weekly: z.boolean().optional(),
   mealTypes: mealTypesSchema.optional(),
   course: z.enum(COURSES).optional(),
   provides: providesSchema.optional(),
@@ -105,7 +106,7 @@ async function importRecipe(
   return presentSaved(householdId, recipeId);
 }
 
-async function loadProfile(householdId: number): Promise<HouseholdProfile> {
+export async function loadProfile(householdId: number): Promise<HouseholdProfile> {
   const [household, members, recipes] = await Promise.all([
     getHousehold(pool, householdId),
     listMembers(pool, householdId),
@@ -118,6 +119,7 @@ async function loadProfile(householdId: number): Promise<HouseholdProfile> {
     excludeNames: recipes.map((recipe) => recipe.name),
     defaultServings: household.defaultServings,
     mealComponents: household.mealComponents,
+    preferences: household.preferences,
   };
 }
 
@@ -205,7 +207,7 @@ export function recipeRoutes(importer: Importer) {
              provides_checked_at = CASE WHEN $11::text[] IS NULL THEN provides_checked_at ELSE now() END,
              rating = CASE WHEN $6::boolean THEN $7::integer ELSE rating END,
              shared = COALESCE($8, shared), meal_types = COALESCE($9, meal_types),
-             course = COALESCE($10, course)
+             course = COALESCE($10, course), weekly = COALESCE($12, weekly)
            WHERE id = $1 AND household_id = $2`,
           [
             id,
@@ -219,6 +221,7 @@ export function recipeRoutes(importer: Importer) {
             body.mealTypes,
             body.course,
             body.provides,
+            body.weekly,
           ],
         )
         .catch((error: { code?: string }) => {

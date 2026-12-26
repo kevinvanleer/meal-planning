@@ -1,4 +1,4 @@
-import { addDays, mondayOf } from './dates.ts';
+import { addDays, currentMonday, mondayOf } from './dates.ts';
 import type { Db } from './db.ts';
 
 export type PlannedLine = {
@@ -250,6 +250,15 @@ export async function syncGroceryLists(db: Db, householdId: number, dates: strin
   for (const monday of [...new Set(dates.map(mondayOf))].sort()) {
     await rebuildGroceryList(db, householdId, monday);
   }
+}
+
+export async function syncUpcomingLists(db: Db, householdId: number): Promise<void> {
+  const { rows } = await db.query<{ monday: string }>(
+    `SELECT week_start AS monday FROM grocery_lists
+     WHERE household_id = $1 AND week_start >= $2 AND shopped_at IS NULL`,
+    [householdId, currentMonday()],
+  );
+  await syncGroceryLists(db, householdId, rows.map((row) => row.monday));
 }
 
 export async function awaitsFirstBuild(db: Db, householdId: number, monday: string): Promise<boolean> {

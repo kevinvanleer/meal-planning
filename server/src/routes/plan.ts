@@ -1,50 +1,26 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { addDays, mondayOf, weekDates, weekdayIndex } from '../dates.ts';
+import { addDays, currentMonday, mondayOf, weekDates, weekdayIndex } from '../dates.ts';
 import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
-import { isShopped, onHandIngredientIds, syncGroceryLists } from '../grocery.ts';
+import { isShopped, syncGroceryLists } from '../grocery.ts';
 import { dateSchema, fail, idSchema, mealTypeSchema, mondaySchema, readBody, readMealType, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { TAG_KINDS } from '../import/types.ts';
-import type { MealType, Provides } from '../import/types.ts';
-import { MAX_SIDES, breaksCrockpotLimit, isSafeFor, missingComponents, pickRecipe, pickSides, planWeek } from '../planner.ts';
-import type { PlannerContext, TemplateSlot } from '../planner.ts';
+import type { Importer, Provides } from '../import/types.ts';
+import { TEMPLATE_COLUMNS, addSide, getMeal, insertMeal, listMeals, listTemplateRows, loadPlannerContext, weekTemplate } from '../meals.ts';
+import type { MealRow, Slot, TemplateRow } from '../meals.ts';
+import { MAX_SIDES, breaksCrockpotLimit, fitsPreferences, isSafeFor, missingComponents, pickRecipe, pickSides } from '../planner.ts';
+import type { TemplateSlot } from '../planner.ts';
 import { listPlanningRecipes, listRecipes, ownsRecipe, ownsSide } from '../recipes.ts';
 import type { RecipeSummary } from '../recipes.ts';
 import { isLaterSlot, rankUseUpOptions } from '../useup.ts';
 import type { Perishable, UseUpOption } from '../useup.ts';
+import { clearOwnPicks, planBeforeReading, planOpenSlots } from '../weekPlanning.ts';
 import { getHousehold, listMembers } from './account.ts';
 
-type MealRow = {
-  id: number;
-  date: string;
-  mealType: MealType;
-  recipeId: number | null;
-  sideRecipeIds: number[];
-  offReason: string | null;
-  status: 'planned' | 'made' | 'deferred';
-  notes: string | null;
-  headcount: number | null;
-};
-
-type Slot = { date: string; mealType: MealType };
-
-type TemplateRow = {
-  weekday: number;
-  mealType: MealType;
-  kind: 'free' | 'tag' | 'recipe' | 'off';
-  tagKind: string | null;
-  tagValue: string | null;
-  recipeId: number | null;
-  offReason: string | null;
-};
-
-const MEAL_COLUMNS = `id, date, meal_type AS "mealType", recipe_id AS "recipeId", off_reason AS "offReason", status, notes, headcount,
-  COALESCE((SELECT json_agg(s.recipe_id ORDER BY s.position) FROM meal_sides s WHERE s.meal_id = meals.id), '[]') AS "sideRecipeIds"`;
-const TEMPLATE_COLUMNS = `weekday, meal_type AS "mealType", kind, tag_kind AS "tagKind", tag_value AS "tagValue",
-  recipe_id AS "recipeId", off_reason AS "offReason"`;
+const MAX_WEEKS_AHEAD = 8;
 
 const recipeId = z.number().int().positive();
 const offReason = z.string().trim().min(1).max(200);
@@ -80,62 +56,21 @@ const useUpChoice = z.discriminatedUnion('type', [
   z.object({ type: z.literal('carry_over') }),
 ]);
 
-async function listMeals(db: Db, householdId: number, from: string, to: string): Promise<MealRow[]> {
-  const { rows } = await db.query<MealRow>(
-    `SELECT ${MEAL_COLUMNS} FROM meals
-     WHERE household_id = $1 AND date BETWEEN $2 AND $3
-     ORDER BY date, array_position(ARRAY['breakfast', 'lunch', 'dinner'], meal_type)`,
-    [householdId, from, to],
-  );
-  return rows;
-}
-
-async function getMeal(
-  db: Db,
-  householdId: number,
-  { date, mealType }: Slot,
-): Promise<MealRow | undefined> {
-  return (await listMeals(db, householdId, date, date)).find((meal) => meal.mealType === mealType);
-}
-
 async function updateMeal(db: Db, meal: MealRow): Promise<void> {
   await db.query(
-    `UPDATE meals SET date = $2, recipe_id = $3, off_reason = $4, status = $5, notes = $6, headcount = $7
+    `UPDATE meals SET date = $2, recipe_id = $3, off_reason = $4, status = $5, notes = $6, headcount = $7,
+       auto = false, from_template = false
      WHERE id = $1`,
     [meal.id, meal.date, meal.recipeId, meal.offReason, meal.status, meal.notes, meal.headcount],
   );
 }
 
-type NewMeal = Omit<MealRow, 'id' | 'sideRecipeIds'>;
-
-async function insertMeal(db: Db, householdId: number, meal: NewMeal): Promise<number> {
-  const { rows } = await db.query<{ id: number }>(
-    `INSERT INTO meals (household_id, date, meal_type, recipe_id, off_reason, status, notes, headcount)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [
-      householdId,
-      meal.date,
-      meal.mealType,
-      meal.recipeId,
-      meal.offReason,
-      meal.status,
-      meal.notes,
-      meal.headcount,
-    ],
-  );
-  return rows[0]!.id;
-}
-
-async function addSide(db: Db, mealId: number, sideId: number, { auto }: { auto: boolean }): Promise<void> {
-  await db.query(
-    `INSERT INTO meal_sides (meal_id, recipe_id, position, auto)
-     SELECT $1, $2, COALESCE(max(position) + 1, 0), $3 FROM meal_sides WHERE meal_id = $1`,
-    [mealId, sideId, auto],
-  );
+async function markChosenByPerson(db: Db, mealId: number): Promise<void> {
+  await db.query('UPDATE meals SET auto = false, from_template = false WHERE id = $1', [mealId]);
 }
 
 function presentMeal(
-  { recipeId, sideRecipeIds, ...meal }: MealRow,
+  { recipeId, sideRecipeIds, fromTemplate, ...meal }: MealRow,
   recipes: RecipeSummary[],
   mealComponents: Provides[],
 ) {
@@ -162,43 +97,11 @@ async function describeDays(householdId: number, dates: string[]) {
 }
 
 async function describeWeek(householdId: number, monday: string) {
-  return { weekStart: monday, days: await describeDays(householdId, weekDates(monday)) };
-}
-
-async function listTemplateRows(db: Db, householdId: number): Promise<TemplateRow[]> {
-  const { rows } = await db.query<TemplateRow>(
-    `SELECT ${TEMPLATE_COLUMNS} FROM week_templates WHERE household_id = $1`,
-    [householdId],
+  const { rows } = await pool.query<{ note: string | null }>(
+    'SELECT note FROM planned_weeks WHERE household_id = $1 AND week_start = $2',
+    [householdId, monday],
   );
-  return rows;
-}
-
-function weekTemplate(rows: TemplateRow[], mealType: MealType): TemplateRow[] {
-  return Array.from(
-    { length: 7 },
-    (_, weekday) =>
-      rows.find((row) => row.weekday === weekday && row.mealType === mealType) ?? {
-        weekday,
-        mealType,
-        kind: 'free',
-        tagKind: null,
-        tagValue: null,
-        recipeId: null,
-        offReason: null,
-      },
-  );
-}
-
-async function loadPlannerContext(db: Db, householdId: number, monday: string): Promise<PlannerContext> {
-  const previousWeek = await listMeals(db, householdId, addDays(monday, -7), addDays(monday, -1));
-  return {
-    recipes: await listPlanningRecipes(db, householdId),
-    members: await listMembers(db, householdId),
-    previousWeekRecipeIds: previousWeek.flatMap((meal) => meal.recipeId ?? []),
-    onHandIngredientIds: await onHandIngredientIds(db, householdId, monday),
-    mealComponents: (await getHousehold(db, householdId)).mealComponents,
-    rng: Math.random,
-  };
+  return { weekStart: monday, note: rows[0]?.note ?? null, days: await describeDays(householdId, weekDates(monday)) };
 }
 
 async function loadUseUp(db: Db, householdId: number, { date, mealType }: Slot) {
@@ -208,8 +111,11 @@ async function loadUseUp(db: Db, householdId: number, { date, mealType }: Slot) 
   if (deferred?.status !== 'deferred') fail(409, 'meal_not_deferred');
   if (!(await isShopped(db, householdId, monday))) fail(409, 'week_not_shopped');
   const nextWeek = await listMeals(db, householdId, addDays(monday, 7), addDays(monday, 13));
+  const nextWeekShopped = await isShopped(db, householdId, addDays(monday, 7));
+  const givesWay = (meal: MealRow) => meal.auto && meal.status === 'planned' && !nextWeekShopped;
   const recipes = await listPlanningRecipes(db, householdId);
   const members = await listMembers(db, householdId);
+  const { preferences } = await getHousehold(db, householdId);
   const previousWeek = await listMeals(db, householdId, addDays(monday, -7), addDays(monday, -1));
   const eatenLastWeek = new Set(previousWeek.map((meal) => meal.recipeId));
   const cookedThisWeek = recipes.filter((recipe) =>
@@ -223,7 +129,9 @@ async function loadUseUp(db: Db, householdId: number, { date, mealType }: Slot) 
     deferredDate: date,
     deferredMealType: mealType,
     weekMeals,
-    nextWeekOccupiedDates: nextWeek.filter((meal) => meal.mealType === mealType).map((meal) => meal.date),
+    nextWeekOccupiedDates: nextWeek
+      .filter((meal) => meal.mealType === mealType && !givesWay(meal))
+      .map((meal) => meal.date),
     recipes,
     suggestibleRecipeIds: recipes
       .filter(
@@ -231,6 +139,7 @@ async function loadUseUp(db: Db, householdId: number, { date, mealType }: Slot) 
           recipe.active &&
           recipe.mealTypes.includes(mealType) &&
           isSafeFor(recipe, members) &&
+          fitsPreferences(recipe, preferences) &&
           !eatenLastWeek.has(recipe.id) &&
           !breaksCrockpotLimit(recipe, cookedThisWeek),
       )
@@ -291,6 +200,11 @@ async function applyUseUp(db: Db, householdId: number, slot: Slot, option: UseUp
   }
   if (option.type === 'replace') {
     const displaced = (await getMeal(db, householdId, { date: option.date, mealType }))!;
+    await db.query('DELETE FROM meals WHERE household_id = $1 AND date = $2 AND meal_type = $3 AND auto', [
+      householdId,
+      option.displacedTo,
+      mealType,
+    ]);
     await updateMeal(db, { ...displaced, date: option.displacedTo });
     await updateMeal(db, { ...deferred, date: option.date, status: 'planned' });
   }
@@ -306,12 +220,15 @@ async function applyUseUp(db: Db, householdId: number, slot: Slot, option: UseUp
         status: 'planned',
         notes: null,
         headcount: deferred.headcount,
+        auto: false,
+        fromTemplate: false,
       });
     }
   }
   if (option.type === 'side') {
     const planned = (await getMeal(db, householdId, { date: option.date, mealType }))!;
     await addSide(db, planned.id, option.recipeId, { auto: false });
+    await markChosenByPerson(db, planned.id);
   }
   await setOnHand(db, householdId, slot, option.orphans);
 }
@@ -325,6 +242,7 @@ async function changeSides(c: Context<AppEnv>, change: (client: Db, meal: MealRo
     if (!meal) fail(404, 'not_found');
     if (meal.recipeId === null) fail(409, 'meal_has_no_main');
     await change(client, meal);
+    await markChosenByPerson(client, meal.id);
     if (meal.status !== 'planned') {
       await recordStatusChange(client, householdId, (await getMeal(client, householdId, slot))!);
     }
@@ -338,7 +256,7 @@ async function requireNewSide(db: Db, householdId: number, meal: MealRow, sideId
   if ([meal.recipeId, ...meal.sideRecipeIds].includes(sideId)) fail(409, 'side_already_added');
 }
 
-export function planRoutes() {
+export function planRoutes(importer: Importer) {
   const app = new Hono<AppEnv>();
 
   app.get('/template', async (c) =>
@@ -375,31 +293,27 @@ export function planRoutes() {
     return c.json(rows[0]!);
   });
 
-  app.get('/weeks/:monday', async (c) =>
-    c.json(await describeWeek(c.get('householdId'), readParam(c, 'monday', mondaySchema))),
-  );
+  app.get('/weeks/:monday', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const householdId = c.get('householdId');
+    await planBeforeReading(householdId, monday, importer);
+    return c.json(await describeWeek(householdId, monday));
+  });
 
   app.post('/weeks/:monday/generate', async (c) => {
     const monday = readParam(c, 'monday', mondaySchema);
     const householdId = c.get('householdId');
-    await tx(async (client) => {
-      await lockHousehold(client, householdId);
-      const { mealTypes } = await getHousehold(client, householdId);
-      const templateRows = await listTemplateRows(client, householdId);
-      const slots = planWeek(await loadPlannerContext(client, householdId, monday), {
-        monday,
-        mealTypes,
-        template: Object.fromEntries(
-          mealTypes.map((mealType) => [mealType, weekTemplate(templateRows, mealType) as TemplateSlot[]]),
-        ),
-        existing: await listMeals(client, householdId, monday, addDays(monday, 6)),
-      });
-      for (const slot of slots) {
-        const mealId = await insertMeal(client, householdId, { ...slot, status: 'planned', notes: null, headcount: null });
-        for (const sideId of slot.sideRecipeIds) await addSide(client, mealId, sideId, { auto: true });
-      }
-      await syncGroceryLists(client, householdId, [monday]);
-    });
+    if (monday < currentMonday() || monday > addDays(currentMonday(), MAX_WEEKS_AHEAD * 7)) {
+      fail(400, 'week_out_of_range');
+    }
+    await planOpenSlots(householdId, monday, importer, 'requested');
+    return c.json(await describeWeek(householdId, monday));
+  });
+
+  app.post('/weeks/:monday/clear', async (c) => {
+    const monday = readParam(c, 'monday', mondaySchema);
+    const householdId = c.get('householdId');
+    await clearOwnPicks(householdId, monday);
     return c.json(await describeWeek(householdId, monday));
   });
 
@@ -422,6 +336,8 @@ export function planRoutes() {
         status: 'planned' as const,
         notes: null,
         headcount: null,
+        auto: false,
+        fromTemplate: false,
       };
       const replacesDish =
         body.offReason !== undefined || (body.recipeId !== undefined && body.recipeId !== kept.recipeId);
@@ -461,6 +377,10 @@ export function planRoutes() {
         [householdId, date, mealType],
       );
       if (rowCount === 0) fail(404, 'not_found');
+      await client.query(
+        `INSERT INTO cleared_slots (household_id, date, meal_type) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+        [householdId, date, mealType],
+      );
       await syncGroceryLists(client, householdId, [date]);
     });
     return c.body(null, 204);
@@ -543,7 +463,7 @@ export function planRoutes() {
     await tx(async (client) => {
       await lockHousehold(client, householdId);
       const { rowCount } = await client.query(
-        `UPDATE meals SET date = CASE WHEN date = $2::date THEN $3::date ELSE $2::date END
+        `UPDATE meals SET auto = false, from_template = false, date = CASE WHEN date = $2::date THEN $3::date ELSE $2::date END
          WHERE household_id = $1 AND meal_type = $4 AND date IN ($2::date, $3::date)`,
         [householdId, dateA, dateB, mealType],
       );

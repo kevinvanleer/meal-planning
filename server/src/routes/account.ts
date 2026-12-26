@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { isAdmin } from '../auth.ts';
 import { lockHousehold, pool, tx } from '../db.ts';
 import type { Db } from '../db.ts';
+import { syncUpcomingLists } from '../grocery.ts';
 import { callImporter, fail, idSchema, mealTypesSchema, providesSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv, User } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
-import { ALLERGENS } from '../import/types.ts';
-import type { Importer, MealType, Provides } from '../import/types.ts';
+import { ALLERGENS, METHODS, VARIETIES } from '../import/types.ts';
+import type { Importer, MealType, Preferences, Provides } from '../import/types.ts';
 
 type Household = {
   id: number;
@@ -18,13 +19,14 @@ type Household = {
   importCapMonthly: number;
   mealTypes: MealType[];
   mealComponents: Provides[];
+  preferences: Preferences;
 };
 
 type Member = { id: number; name: string; restrictions: string[]; usuallyEats: boolean };
 
 const HOUSEHOLD_COLUMNS = `id, name, default_servings AS "defaultServings", cuisines,
   taste_text AS "tasteText", import_cap_monthly AS "importCapMonthly",
-  meal_types AS "mealTypes", meal_components AS "mealComponents"`;
+  meal_types AS "mealTypes", meal_components AS "mealComponents", preferences`;
 const MEMBER_COLUMNS = `id, name, restrictions, usually_eats AS "usuallyEats"`;
 
 const RESTRICTIONS = [...ALLERGENS, 'vegetarian', 'vegan'] as const;
@@ -36,6 +38,27 @@ const servingsSchema = z.number().int().min(1).max(50);
 const cuisinesSchema = z.array(z.string().trim().toLowerCase().min(1).max(50)).max(MAX_CUISINES);
 export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
+const foodList = (maxItems: number, maxLength: number) =>
+  z
+    .array(z.string().trim().toLowerCase().min(1).max(maxLength))
+    .max(maxItems)
+    .transform((values) => [...new Set(values)])
+    .optional();
+const preferencesSchema = z.object({
+  proteins: foodList(20, 50),
+  avoidProteins: foodList(20, 50),
+  dislikes: foodList(30, 50),
+  favorites: foodList(20, 80),
+  maxWeeknightEffort: z.number().int().min(1).max(5).optional(),
+  methods: z
+    .array(z.enum(METHODS))
+    .max(METHODS.length)
+    .transform((values) => [...new Set(values)])
+    .optional(),
+  variety: z.enum(VARIETIES).optional(),
+  repeatWeeks: z.number().int().min(1).max(12).optional(),
+});
+
 const householdCreate = z.object({ name: nameSchema, defaultServings: servingsSchema.default(3) });
 const householdPatch = z.object({
   name: nameSchema.optional(),
@@ -44,6 +67,7 @@ const householdPatch = z.object({
   tasteText: z.string().trim().max(2000).nullable().optional(),
   mealTypes: mealTypesSchema.optional(),
   mealComponents: providesSchema.refine((values) => values.length > 0, 'pick at least one').optional(),
+  preferences: preferencesSchema.optional(),
 });
 const memberCreate = z.object({
   name: nameSchema,
@@ -130,7 +154,7 @@ export function householdRoutes(importer: Importer) {
       ].slice(0, MAX_CUISINES);
       const { rows } = await client.query<Household>(
         `UPDATE households SET name = $2, default_servings = $3, cuisines = $4, taste_text = $5,
-           meal_types = $6, meal_components = $7
+           meal_types = $6, meal_components = $7, preferences = $8
          WHERE id = $1 RETURNING ${HOUSEHOLD_COLUMNS}`,
         [
           householdId,
@@ -140,8 +164,10 @@ export function householdRoutes(importer: Importer) {
           next.tasteText || null,
           next.mealTypes,
           next.mealComponents,
+          JSON.stringify(next.preferences),
         ],
       );
+      if (next.defaultServings !== latest.defaultServings) await syncUpcomingLists(client, householdId);
       return rows[0]!;
     });
     return c.json(household);

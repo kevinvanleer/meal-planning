@@ -30,47 +30,52 @@ function averageRating(copies: SharedRecipe[]): number | null {
   return Math.round((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length) * 10) / 10;
 }
 
-export async function listSharedWith(
+type Caller = { householdId: number; members: Eater[]; cuisines: string[]; ownRecipes: RecipeSummary[] };
+
+export async function findShared(
   db: Db,
-  caller: { householdId: number; members: Eater[]; cuisines: string[]; ownRecipes: RecipeSummary[] },
-): Promise<SharedListing[]> {
+  caller: Caller,
+): Promise<{ recipe: SharedRecipe; listing: SharedListing }[]> {
   const owned = new Set(caller.ownRecipes.map(recipeIdentity));
   const groups = Map.groupBy(await listSharedRecipes(db, caller.householdId), recipeIdentity);
-  const listings = [...groups].flatMap(([identity, copies]): SharedListing[] => {
+  const listings = [...groups].flatMap(([identity, copies]) => {
     const safe = copies.map(withoutHouseholdJudgment).find((copy) => isSafeFor(copy, caller.members));
     if (owned.has(identity) || !safe) return [];
-    return [
-      {
-        id: safe.id,
-        name: safe.name,
-        sourceUrl: safe.sourceUrl,
-        servings: safe.servings,
-        rating: averageRating(copies),
-        active: true,
-        completeMeal: safe.completeMeal,
-        mealTypes: safe.mealTypes,
-        course: safe.course,
-        provides: safe.provides,
-        shared: true,
-        generated: safe.generated,
-        lastCooked: null,
-        nutrition: safe.nutrition,
-        tags: safe.tags,
-        households: new Set(copies.map((copy) => copy.householdId)).size,
-      },
-    ];
+    const listing: SharedListing = {
+      id: safe.id,
+      name: safe.name,
+      sourceUrl: safe.sourceUrl,
+      servings: safe.servings,
+      rating: averageRating(copies),
+      active: true,
+      completeMeal: safe.completeMeal,
+      mealTypes: safe.mealTypes,
+      course: safe.course,
+      provides: safe.provides,
+      shared: true,
+      generated: safe.generated,
+      filler: false,
+      weekly: false,
+      lastCooked: null,
+      nutrition: safe.nutrition,
+      tags: safe.tags,
+      households: new Set(copies.map((copy) => copy.householdId)).size,
+    };
+    return [{ recipe: safe, listing }];
   });
   const matchesTaste = (listing: SharedListing) =>
     Number(listing.tags.some((tag) => tag.kind === 'cuisine' && caller.cuisines.includes(tag.value)));
-  return listings
-    .sort(
-      (a, b) =>
-        b.households - a.households ||
-        (b.rating ?? 0) - (a.rating ?? 0) ||
-        matchesTaste(b) - matchesTaste(a) ||
-        a.id - b.id,
-    )
-    .slice(0, MAX_LISTED);
+  return listings.sort(
+    ({ listing: a }, { listing: b }) =>
+      b.households - a.households ||
+      (b.rating ?? 0) - (a.rating ?? 0) ||
+      matchesTaste(b) - matchesTaste(a) ||
+      a.id - b.id,
+  );
+}
+
+export async function listSharedWith(db: Db, caller: Caller): Promise<SharedListing[]> {
+  return (await findShared(db, caller)).slice(0, MAX_LISTED).map(({ listing }) => listing);
 }
 
 export async function copyRecipe(db: Db, householdId: number, source: { id: number; name: string }): Promise<number> {

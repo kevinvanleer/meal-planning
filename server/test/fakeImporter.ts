@@ -90,7 +90,16 @@ export const fakeImporter: Importer = {
     calls.profiles.push(profile);
     if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
     if (request.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
-    return { ...parse(imported), name: 'Generated Tacos', course: course ?? 'main', sourceUrl: null, servings: profile.defaultServings ?? 3 };
+    return { ...parse(imported), name: 'Generated Tacos', course: course === 'side' ? 'side' : 'main', sourceUrl: null, servings: profile.defaultServings ?? 3 };
+  },
+  async planDishes(_profile, { mains, sides }) {
+    return [
+      ...Array.from({ length: mains }, (_, index) => ({ name: `Main ${index}`, course: 'main' as const })),
+      ...Array.from({ length: sides }, (_, index) => ({ name: `Side ${index}`, course: 'side' as const })),
+    ];
+  },
+  async proposeWeek() {
+    return { meals: [], note: '', usage: { inputTokens: 0, outputTokens: 0 } };
   },
   async classify(recipes) {
     return recipes.map((recipe) => ({ ...classify(recipe), mealTypes: ['dinner' as const] }));

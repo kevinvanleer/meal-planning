@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireAdmin } from '../auth.ts';
-import { pool } from '../db.ts';
-import { fail, readBody, readParam } from '../http.ts';
+import { lockHousehold, pool, tx } from '../db.ts';
+import { fail, idSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { emailSchema } from './account.ts';
 
@@ -52,6 +52,22 @@ export function adminRoutes() {
        FROM households h ORDER BY h.created_at, h.id`,
     );
     return c.json({ households: rows });
+  });
+
+  app.delete('/households/:id', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    if (id === c.get('user').householdId) fail(409, 'own_household');
+    await tx(async (client) => {
+      await lockHousehold(client, id);
+      const users = await client.query<{ email: string }>('SELECT email FROM users WHERE household_id = $1', [id]);
+      const { rowCount } = await client.query('DELETE FROM households WHERE id = $1', [id]);
+      if (rowCount === 0) fail(404, 'not_found');
+      await client.query(
+        'INSERT INTO invites (email) SELECT unnest($1::text[]) ON CONFLICT (email) DO NOTHING',
+        [users.rows.map((user) => user.email)],
+      );
+    });
+    return c.body(null, 204);
   });
 
   return app;

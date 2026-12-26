@@ -229,3 +229,31 @@ test('a protein-only household gets no sides search', async () => {
   await findRecipes({ ...profile, mealComponents: ['protein'] }, 6);
   assert.equal(model.requests.length, 1);
 });
+
+test('preferences shape the search, and disliked foods are dropped by title or ingredient', async () => {
+  setNetwork(
+    fakeNetwork({
+      ...pages('Mushroom-Soup', 'Tacos'),
+      'https://example.com/hidden': {
+        body: '<script type="application/ld+json">{"@type":"Recipe","name":"Risotto","recipeIngredient":["1 cup mushrooms"]}</script>',
+      },
+    }).network,
+  );
+  const model = replies(['Mushroom-Soup', 'hidden', 'Tacos']);
+  setModelCaller(model.caller);
+  const preferences = {
+    proteins: ['chicken'],
+    avoidProteins: ['pork'],
+    dislikes: ['mushrooms'],
+    favorites: ['fettuccine alfredo'],
+    methods: ['grill' as const],
+    maxWeeknightEffort: 2,
+    variety: 'adventurous' as const,
+  };
+  const found = await findRecipes({ ...profile, preferences, mealComponents: ['protein'] }, 3);
+  assert.deepEqual(found.map((item) => item.title), ['Tacos']);
+  assert.equal(model.requests.length, 1);
+  for (const expected of [/\["chicken"\]/, /\["pork"\]/, /\["mushrooms"\]/, /\["fettuccine alfredo"\]/, /\["grill"\]/, /at most 2/, /adventurous/]) {
+    assert.match(model.requests[0]!.prompt, expected);
+  }
+});

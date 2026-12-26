@@ -15,6 +15,7 @@ import { adminRoutes } from './routes/admin.ts';
 import { groceryRoutes } from './routes/grocery.ts';
 import { planRoutes } from './routes/plan.ts';
 import { recipeRoutes } from './routes/recipes.ts';
+import { starterRoutes } from './routes/starter.ts';
 
 const WEB_ROOT = fileURLToPath(new URL('../../web/dist', import.meta.url));
 const MAX_JSON_BYTES = 256 * 1024;
@@ -73,8 +74,9 @@ export function createApp({ importer, webRoot = WEB_ROOT }: { importer: Importer
   api.use(requireHousehold);
   api.route('/', householdRoutes(importer));
   api.route('/', recipeRoutes(importer));
-  api.route('/', planRoutes());
-  api.route('/', groceryRoutes());
+  api.route('/', starterRoutes(importer));
+  api.route('/', planRoutes(importer));
+  api.route('/', groceryRoutes(importer));
   api.all('*', (c) => c.json({ error: 'not_found' }, 404));
 
   const app = new Hono();

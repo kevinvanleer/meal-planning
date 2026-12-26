@@ -104,3 +104,20 @@ test('left-out components are a preference that never fails validation', async (
   assert.match(model.requests[0]!.prompt, /Unless the request asks for it, prefer a dish that is low in carbohydrates/);
   assert.equal(model.requests.length, 1);
 });
+
+test('preferences are included when writing a recipe', async () => {
+  const model = fakeModel(reply());
+  setModelCaller(model.caller);
+  await importer.generateRecipe('stir fry', { ...profile, preferences: { dislikes: ['mushrooms'], variety: 'familiar' } });
+  assert.match(model.requests[0]!.prompt, /No dishes containing these foods: \["mushrooms"\]/);
+  assert.match(model.requests[0]!.prompt, /familiar, classic/);
+});
+
+test('the model decides the course only when asked to', async () => {
+  const model = fakeModel(reply({ course: 'side' }), reply({ course: 'side' }));
+  setModelCaller(model.caller);
+  assert.equal((await importer.generateRecipe('mashed potatoes', profile, 'either')).course, 'side');
+  assert.match(model.requests[0]!.prompt, /as a main or a side/);
+  assert.doesNotMatch(model.requests[0]!.prompt, /Include a vegetable component/);
+  assert.equal((await importer.generateRecipe('mashed potatoes', profile)).course, 'main');
+});

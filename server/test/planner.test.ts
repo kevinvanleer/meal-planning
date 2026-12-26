@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isSafeFor, pickRecipe, pickSides, planWeek, weigh } from '../src/planner.ts';
-import type { MealType, Provides } from '../src/import/types.ts';
+import { fitsPreferences, isSafeFor, pickRecipe, pickSides, planWeek, weigh } from '../src/planner.ts';
+import type { MealType, Preferences, Provides } from '../src/import/types.ts';
 import type { PlannerContext, PlanningRecipe, TemplateSlot } from '../src/planner.ts';
 import { ingredient, recipe, tag } from './factories.ts';
 
@@ -10,13 +10,16 @@ const FREE: TemplateSlot = { kind: 'free' };
 const FREE_WEEK: TemplateSlot[] = Array.from({ length: 7 }, () => FREE);
 const RNG_SAMPLES = [0, 0.13, 0.37, 0.5, 0.71, 0.99];
 
+const lastWeek = (...ids: number[]) => Object.fromEntries(ids.map((id) => [id, '2026-12-30']));
+
 function context(recipes: PlanningRecipe[], overrides: Partial<PlannerContext> = {}): PlannerContext {
   return {
     recipes,
     members: [],
-    previousWeekRecipeIds: [],
+    nearestPlanned: {},
     onHandIngredientIds: [],
     mealComponents: ['protein', 'carb', 'veg'],
+    preferences: {},
     rng: () => 0.5,
     ...overrides,
   };
@@ -39,7 +42,7 @@ describe('planWeek', () => {
   it('fills seven nights without repeating or using inactive and previous-week recipes', () => {
     const pool = [...recipes(9), recipe(10, { active: false })];
     for (const sample of RNG_SAMPLES) {
-      const ids = plannedIds(context(pool, { previousWeekRecipeIds: [1, 2], rng: () => sample }));
+      const ids = plannedIds(context(pool, { nearestPlanned: lastWeek(1, 2), rng: () => sample }));
       assert.deepEqual([...ids].sort(), [3, 4, 5, 6, 7, 8, 9]);
     }
   });
@@ -192,7 +195,7 @@ describe('planWeek with several meals a day', () => {
     const crockpot = { tags: [tag('method', 'crockpot')], mealTypes: ALL };
     const pool = [recipe(1, crockpot), recipe(2, crockpot), recipe(3, crockpot), ...suited(range(4, 30), ALL)];
     for (const sample of RNG_SAMPLES) {
-      const slots = planWeek(context(pool, { rng: () => sample, previousWeekRecipeIds: [4] }), {
+      const slots = planWeek(context(pool, { rng: () => sample, nearestPlanned: lastWeek(4) }), {
         monday: MONDAY,
         mealTypes: ALL,
         template: {},
@@ -308,8 +311,233 @@ describe('sides', () => {
   it('exempts sides from the crockpot and last-week rules', () => {
     const slow = side(9, ['veg'], { tags: [tag('method', 'crockpot')] });
     const crockpots = recipes(2, { provides: ['protein', 'carb'], tags: [tag('method', 'crockpot')] });
-    const slots = plan([...crockpots, slow], FREE_WEEK, { previousWeekRecipeIds: [9] });
+    const slots = plan([...crockpots, slow], FREE_WEEK, { nearestPlanned: lastWeek(9) });
     assert.deepEqual(slots.map((slot) => slot.sideRecipeIds), [[9], [9]]);
+  });
+});
+
+describe('preferences', () => {
+  const seeds = Array.from({ length: 100 }, (_, index) => (index + 0.5) / 100);
+  const picks = (pool: PlanningRecipe[], preferences: Preferences, date = MONDAY) =>
+    seeds.map(
+      (seed) =>
+        pickRecipe(context(pool, { preferences, rng: () => seed }), {
+          date,
+          mealType: 'dinner',
+          slot: { kind: 'free' },
+          weekRecipeIds: [],
+        })?.id ?? null,
+    );
+  const count = (pool: PlanningRecipe[], preferences: Preferences, date?: string) =>
+    picks(pool, preferences, date).filter((id) => id === 1).length;
+
+  it('never picks an avoided protein or a disliked ingredient, even when nothing else is left', () => {
+    const pork = recipe(1, { tags: [tag('protein', 'pork')] });
+    const mushroom = recipe(2, { ingredients: [ingredient(1, { name: 'cremini mushroom', optional: true })] });
+    const plain = recipe(3);
+    const preferences = { avoidProteins: ['pork'], dislikes: ['mushrooms'] };
+    assert.deepEqual(new Set(picks([pork, mushroom, plain], preferences)), new Set([3]));
+    assert.deepEqual(new Set(picks([pork, mushroom], preferences)), new Set([null]));
+    assert.deepEqual(new Set(picks([pork, mushroom], {})), new Set([1, 2]));
+  });
+
+  it('matches dislikes on whole words, singular or plural', () => {
+    const named = (name: string) => recipe(1, { ingredients: [ingredient(1, { name })] });
+    const disliked = (name: string, dislike: string) => !fitsPreferences(named(name), { dislikes: [dislike] });
+    assert.ok(disliked('tomato', 'tomatoes'));
+    assert.ok(disliked('green olives', 'olive'));
+    assert.ok(disliked('dried berries', 'berry'));
+    assert.ok(disliked('brussels sprout', 'brussels sprouts'));
+    assert.ok(!disliked('eggplant', 'egg'));
+    assert.ok(!disliked('graham cracker', 'ham'));
+    assert.ok(!disliked('salt', '!!!'));
+  });
+
+  it('favors liked proteins and methods', () => {
+    const liked = recipe(1, { tags: [tag('protein', 'chicken'), tag('method', 'grill')] });
+    const pool = [liked, recipe(2)];
+    assert.equal(count(pool, {}), 50);
+    assert.equal(count(pool, { proteins: ['chicken'] }), 60);
+    assert.equal(count(pool, { proteins: ['chicken'], methods: ['grill'] }), 69);
+  });
+
+  it('holds back involved recipes from Monday to Thursday only', () => {
+    const pool = [recipe(1, { tags: [tag('effort', '4')] }), recipe(2, { tags: [tag('effort', '2')] })];
+    const preferences = { maxWeeknightEffort: 3 };
+    assert.equal(count(pool, preferences, MONDAY), 23);
+    assert.equal(count(pool, preferences, '2027-01-07'), 23);
+    assert.equal(count(pool, preferences, '2027-01-08'), 50);
+    assert.equal(count(pool, { maxWeeknightEffort: 4 }, MONDAY), 50);
+  });
+
+  it('prefers the household\'s own recipes over unrated filler, until it is rated', () => {
+    const own = [2, 3, 4, 5, 6].map((id) => recipe(id));
+    const fillers = (rating: number | null) => [11, 12, 13, 14, 15].map((id) => recipe(id, { filler: true, rating }));
+    const fillerPicks = (rating: number | null) =>
+      picks([...own, ...fillers(rating)], {}).filter((id) => id! > 10).length;
+    assert.equal(fillerPicks(null), 5);
+    assert.equal(fillerPicks(3), 50);
+    assert.equal(fillerPicks(5), 63);
+    assert.deepEqual(new Set(picks([recipe(1, { filler: true })], {})), new Set([1]));
+
+    const side = (id: number, filler: boolean) => recipe(id, { course: 'side', provides: ['veg'], filler });
+    const main = recipe(1, { provides: ['protein', 'carb'] });
+    const sidePicks = seeds.map(
+      (seed) =>
+        pickSides(context([side(2, false), side(3, true)], { rng: () => seed }), {
+          date: MONDAY,
+          mealType: 'dinner',
+          main,
+          keptSides: [],
+        })[0]!.id,
+    );
+    assert.equal(sidePicks.filter((id) => id === 3).length, 5);
+  });
+
+  describe('repeatWeeks', () => {
+    const pool = [recipe(1), recipe(2), recipe(3)];
+    const picked = (repeatWeeks: number | undefined, nearestPlanned: Record<number, string>, recipes = pool) =>
+      new Set(
+        seeds.map(
+          (seed) =>
+            pickRecipe(context(recipes, { preferences: { repeatWeeks }, nearestPlanned, rng: () => seed }), {
+              date: '2027-01-08',
+              mealType: 'dinner',
+              slot: { kind: 'free' },
+              weekRecipeIds: [],
+            })?.id,
+        ),
+      );
+    const history = { 1: '2026-12-28', 2: '2026-12-20' };
+
+    it('rests a recipe for that many weeks, whatever the weekday', () => {
+      assert.deepEqual(picked(3, history), new Set([2, 3]));
+      assert.deepEqual(picked(4, history), new Set([3]));
+      assert.deepEqual(picked(1, history), new Set([1, 2, 3]));
+      assert.deepEqual(picked(undefined, history), new Set([2, 3]));
+    });
+
+    it('falls back to the least recently planned instead of leaving a slot empty', () => {
+      const all = { ...history, 3: '2026-12-21' };
+      assert.deepEqual(picked(12, all), new Set([2]));
+      assert.deepEqual(picked(undefined, { 1: '2026-12-28', 2: '2026-12-29', 3: '2027-01-03' }), new Set([1, 2, 3]));
+    });
+
+    it('keeps ratings working among rested recipes, and leaves pegged recipes alone', () => {
+      const rated = [recipe(1, { rating: 5 }), recipe(2, { rating: 1 }), recipe(3, { rating: 4 })];
+      const choices = seeds.map(
+        (seed) =>
+          pickRecipe(context(rated, { preferences: { repeatWeeks: 2 }, nearestPlanned: { 1: '2026-12-28' }, rng: () => seed }), {
+            date: MONDAY,
+            mealType: 'dinner',
+            slot: { kind: 'free' },
+            weekRecipeIds: [],
+          })!.id,
+      );
+      assert.equal(choices.filter((id) => id === 3).length, 80);
+      const [slot] = planWeek(context(pool, { preferences: { repeatWeeks: 4 }, nearestPlanned: { 1: '2026-12-28' } }), {
+        monday: MONDAY,
+        mealTypes: ['dinner'],
+        template: { dinner: [{ kind: 'recipe', recipeId: 1 }] },
+        existing: [],
+      });
+      assert.equal(slot!.recipeId, 1);
+    });
+  });
+
+  it('applies to automatic sides but not to a pegged main', () => {
+    const side = (id: number, name: string) =>
+      recipe(id, { course: 'side', provides: ['veg'], tags: [tag('protein', 'vegetarian')], ingredients: [ingredient(id, { name })] });
+    const pegged = recipe(1, { provides: ['protein', 'carb'], ingredients: [ingredient(1, { name: 'mushroom' })] });
+    const [slot] = planWeek(
+      context([pegged, side(2, 'mushroom'), side(3, 'green bean')], {
+        preferences: { dislikes: ['mushrooms'], avoidProteins: ['vegetarian'] },
+      }),
+      { monday: MONDAY, mealTypes: ['dinner'], template: { dinner: [{ kind: 'recipe', recipeId: 1 }] }, existing: [] },
+    );
+    assert.deepEqual([slot!.recipeId, slot!.sideRecipeIds], [1, [3]]);
+  });
+});
+
+describe('weekly recipes', () => {
+  const weekly = (id: number, overrides: Partial<PlanningRecipe> = {}) => recipe(id, { weekly: true, ...overrides });
+  const others = Array.from({ length: 10 }, (_, index) => recipe(index + 11));
+  const plan = (
+    pool: PlanningRecipe[],
+    overrides: Partial<PlannerContext> = {},
+    template = FREE_WEEK,
+    existing: { date: string; mealType: MealType; recipeId: number | null }[] = [],
+  ) => planWeek(context(pool, overrides), { monday: MONDAY, mealTypes: ['dinner'], template: { dinner: template }, existing });
+  const ids = (slots: { recipeId: number | null }[]) => slots.map((slot) => slot.recipeId);
+
+  it('places one every week on a seeded free day, despite last week and repeatWeeks', () => {
+    const days = new Set<string>();
+    for (const sample of RNG_SAMPLES) {
+      const run = () =>
+        plan([weekly(1, { rating: 1 }), ...others], {
+          rng: () => sample,
+          nearestPlanned: lastWeek(1),
+          preferences: { repeatWeeks: 12 },
+        });
+      const placed = run().filter((slot) => slot.recipeId === 1);
+      assert.equal(placed.length, 1);
+      assert.deepEqual(run(), run());
+      days.add(placed[0]!.date);
+    }
+    assert.ok(days.size > 3);
+  });
+
+  it('gives it sides and keeps to nights that are not off, pegged or taken', () => {
+    const template: TemplateSlot[] = [
+      { kind: 'off', offReason: null },
+      { kind: 'recipe', recipeId: 11 },
+      { kind: 'tag', tagKind: 'cuisine', tagValue: 'mexican' },
+      FREE,
+      FREE,
+      FREE,
+      FREE,
+    ];
+    const taco = recipe(30, { tags: [tag('cuisine', 'mexican')] });
+    const side = recipe(40, { course: 'side', provides: ['veg'] });
+    const existing = ['2027-01-07', '2027-01-08', '2027-01-09'].map((date) => ({ date, mealType: 'dinner' as const, recipeId: null }));
+    const pool = [weekly(1, { provides: ['protein', 'carb'] }), taco, side, ...others];
+    for (const sample of RNG_SAMPLES) {
+      const slots = plan(pool, { rng: () => sample }, template, existing);
+      assert.deepEqual(ids(slots), [null, 11, 30, 1]);
+      assert.deepEqual(slots[3]!.sideRecipeIds, [40]);
+    }
+  });
+
+  it('does not add one that is pegged or already on the week', () => {
+    const template = [...FREE_WEEK];
+    template[1] = { kind: 'recipe', recipeId: 1 };
+    assert.equal(ids(plan([weekly(1), ...others], {}, template)).filter((id) => id === 1).length, 1);
+    const onWeek = [{ date: MONDAY, mealType: 'dinner' as const, recipeId: 1 }];
+    assert.ok(!ids(plan([weekly(1), ...others], {}, FREE_WEEK, onWeek)).includes(1));
+  });
+
+  it('fits the highest rated first when there are too many', () => {
+    const pool = [weekly(1, { rating: 2 }), weekly(2), weekly(3, { rating: 5 }), weekly(4, { rating: 4 })];
+    const existing = ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08'].map((date) => ({
+      date,
+      mealType: 'dinner' as const,
+      recipeId: null,
+    }));
+    for (const sample of RNG_SAMPLES) {
+      assert.deepEqual(ids(plan(pool, { rng: () => sample }, FREE_WEEK, existing)).sort(), [3, 4]);
+    }
+  });
+
+  it('leaves out ones that are inactive, unsafe, sides or for another meal', () => {
+    const pool = [
+      weekly(1, { active: false }),
+      weekly(2, { ingredients: [ingredient(1, { allergens: ['gluten'] })] }),
+      weekly(3, { course: 'side' }),
+      weekly(4, { mealTypes: ['breakfast'] }),
+      ...others,
+    ];
+    const members = [{ restrictions: ['gluten'], usuallyEats: true }];
+    assert.ok(ids(plan(pool, { members })).every((id) => id! > 10));
   });
 });
 
@@ -324,7 +552,7 @@ describe('relaxation', () => {
 
   it('relaxes the previous-week repeat before the crockpot limit', () => {
     const pool = [recipe(1, crockpot), recipe(2, crockpot), recipe(3, crockpot), recipe(4)];
-    assert.equal(pickRecipe(context(pool, { previousWeekRecipeIds: [4] }), request)?.id, 4);
+    assert.equal(pickRecipe(context(pool, { nearestPlanned: lastWeek(4) }), request)?.id, 4);
   });
 
   it('relaxes the crockpot limit when nothing else is left', () => {

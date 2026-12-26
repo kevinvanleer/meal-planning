@@ -2,10 +2,9 @@ import { z } from 'zod';
 import { ImportError } from './errors.ts';
 import { parseIngredient } from './ingredient.ts';
 import { askStructured } from './model.ts';
-import { AISLES, ALLERGENS, COURSES, MEAL_TYPES, PROVIDES } from './types.ts';
+import { AISLES, ALLERGENS, COURSES, MEAL_TYPES, METHODS, PROVIDES } from './types.ts';
 import type { Allergen, ParsedRecipe, RawRecipe, RecipeTag } from './types.ts';
 
-const METHODS = ['crockpot', 'grill', 'oven', 'stovetop', 'sheet_pan', 'instant_pot', 'no_cook'] as const;
 const confidence = z.number().min(0).max(1);
 const word = z.string().trim().min(1);
 
