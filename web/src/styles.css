@@ -257,6 +257,10 @@ fieldset {
   margin: 0.75rem 0;
 }
 
+.install p {
+  margin: 0 0 var(--space-1);
+}
+
 .notice.error {
   color: var(--danger);
 }

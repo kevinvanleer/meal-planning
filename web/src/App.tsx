@@ -3,6 +3,7 @@ import { api, ApiError, errorMessage } from './api.ts';
 import { authEnabled, signIn, signOutUser, watchSignIn } from './auth.ts';
 import { mondayOf, today } from './format.ts';
 import { Grocery } from './Grocery.tsx';
+import { Install } from './Install.tsx';
 import { Onboarding } from './Onboarding.tsx';
 import { Plan } from './Plan.tsx';
 import { RecipeView, Recipes } from './Recipes.tsx';
@@ -123,6 +124,7 @@ function Home() {
   return (
     <>
       <main>
+        <Install />
         {tab === 'plan' && <Plan monday={monday} onWeek={setMonday} household={account.household} />}
         {tab === 'grocery' && <Grocery monday={monday} onWeek={setMonday} userId={account.user.id} />}
         {tab === 'recipes' && (second ? <RecipeView key={second} id={Number(second)} mealTypes={account.household.mealTypes} /> : <Recipes mealTypes={account.household.mealTypes} />)}
