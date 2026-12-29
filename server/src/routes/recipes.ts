@@ -3,14 +3,14 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { lockHousehold, pool, tx } from '../db.ts';
-import { syncGroceryLists } from '../grocery.ts';
+import { syncGroceryLists, syncUpcomingLists } from '../grocery.ts';
 import { callImporter, fail, idSchema, mealTypesSchema, providesSchema, readBody, readParam } from '../http.ts';
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
-import { COURSES, TAG_KINDS } from '../import/types.ts';
+import { COURSES, METHODS, TAG_KINDS } from '../import/types.ts';
 import type { BaseRecipe, HouseholdProfile, Importer, MealType, ParsedRecipe, RawRecipe } from '../import/types.ts';
 import { updateRecipeNutrition } from '../nutrition/index.ts';
-import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
+import { getRecipe, listRecipes, ownsRecipe, replaceRecipe, saveRecipe } from '../recipes.ts';
 import type { RecipeDetail } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
@@ -36,6 +36,12 @@ const recipeCreate = z.object({
   ingredientLines: z.array(z.string().trim().min(1).max(500)).min(1).max(100),
   course: z.enum(COURSES).optional(),
 });
+const recipeEdit = recipeCreate.omit({ course: true }).extend({
+  prepSteps: z.array(z.string().trim().min(1).max(2000)).max(50).default([]),
+  tips: z.array(z.string().trim().min(1).max(2000)).max(50).default([]),
+  method: z.enum(METHODS).optional(),
+});
+const draftSave = z.object({ replaceRecipeId: idSchema.optional() });
 const recipePatch = z.object({
   name: recipeName.optional(),
   rating: z.number().int().min(1).max(5).nullable().optional(),
@@ -56,7 +62,7 @@ const generateRequest = z.object({
   course: z.enum(COURSES).optional(),
 });
 const draftStart = generateRequest.extend({ fromRecipeId: idSchema.optional() });
-const draftAmend = z.object({ request: z.string().trim().min(1).max(500) });
+const draftAmend = z.object({ request: z.string().trim().min(1).max(500), override: z.boolean().optional() });
 const DRAFTS_PER_DAY = 20;
 const AMENDMENTS_PER_DRAFT = 10;
 
@@ -87,17 +93,18 @@ async function recipesNamedIn(householdId: number, request: string, fromRecipeId
   return found.filter((recipe) => recipe !== undefined).map(baseOf);
 }
 
-type Draft = { id: number; recipe: RawRecipe; amendments: number };
+type Draft = { id: number; recipe: RawRecipe; amendments: number; override: boolean };
 
-const presentDraft = ({ id, recipe, amendments }: Draft) => ({
+const presentDraft = ({ id, recipe, amendments }: Omit<Draft, 'override'>, note: string | null = null) => ({
   id,
   recipe,
+  note,
   amendmentsLeft: AMENDMENTS_PER_DRAFT - amendments,
 });
 
 async function loadDraft(householdId: number, id: number): Promise<Draft> {
   const { rows } = await pool.query<Draft>(
-    'SELECT id, recipe, amendments FROM recipe_drafts WHERE household_id = $1 AND id = $2',
+    'SELECT id, recipe, amendments, override FROM recipe_drafts WHERE household_id = $1 AND id = $2',
     [householdId, id],
   );
   if (!rows[0]) fail(404, 'not_found');
@@ -260,45 +267,71 @@ export function recipeRoutes(importer: Importer) {
       return rows[0].id;
     });
     const profile = await loadProfile(householdId);
-    const recipe = await callImporter(() => importer.draftRecipe(request, profile, course, { basedOn }));
+    const { recipe, note } = await callImporter(() => importer.draftRecipe(request, profile, course, { basedOn }));
     await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [draftId, JSON.stringify(recipe)]);
-    return c.json(presentDraft({ id: draftId, recipe, amendments: 0 }), 201);
+    return c.json(presentDraft({ id: draftId, recipe, amendments: 0 }, note), 201);
   });
 
   app.post('/recipes/drafts/:id/amend', async (c) => {
     const id = readParam(c, 'id', idSchema);
-    const { request } = await readBody(c, draftAmend);
+    const { request, override = false } = await readBody(c, draftAmend);
     const householdId = c.get('householdId');
     const draft = await loadDraft(householdId, id);
     if (!draft.recipe.name) fail(404, 'not_found');
     const reserved = await pool.query(
-      'UPDATE recipe_drafts SET amendments = amendments + 1 WHERE household_id = $1 AND id = $2 AND amendments < $3',
-      [householdId, id, AMENDMENTS_PER_DRAFT],
+      'UPDATE recipe_drafts SET amendments = amendments + 1, override = override OR $4 WHERE household_id = $1 AND id = $2 AND amendments < $3',
+      [householdId, id, AMENDMENTS_PER_DRAFT, override],
     );
     if (reserved.rowCount === 0) fail(409, 'draft_limit_reached');
     const profile = await loadProfile(householdId);
-    const recipe = await callImporter(() =>
-      importer.draftRecipe(request, profile, draft.recipe.course, { current: draft.recipe, basedOn: [] }),
+    const { recipe, note } = await callImporter(() =>
+      importer.draftRecipe(request, profile, draft.recipe.course, {
+        current: draft.recipe,
+        basedOn: [],
+        override: draft.override || override,
+      }),
     );
     await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [id, JSON.stringify(recipe)]);
-    return c.json(presentDraft({ id, recipe, amendments: draft.amendments + 1 }));
+    return c.json(presentDraft({ id, recipe, amendments: draft.amendments + 1 }, note));
   });
 
   app.post('/recipes/drafts/:id/save', async (c) => {
     const id = readParam(c, 'id', idSchema);
+    const { replaceRecipeId } = await readBody(c, draftSave);
     const householdId = c.get('householdId');
     const draft = await loadDraft(householdId, id);
     if (!draft.recipe.name) fail(404, 'not_found');
+    if (replaceRecipeId && !(await ownsRecipe(pool, householdId, replaceRecipeId))) fail(404, 'not_found');
     await reserveImport(householdId, 'generated');
     const enriched = await callImporter(() => importer.enrich(draft.recipe));
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       const claimed = await client.query('DELETE FROM recipe_drafts WHERE household_id = $1 AND id = $2', [householdId, id]);
       if (claimed.rowCount === 0) fail(404, 'not_found');
+      if (replaceRecipeId) {
+        if (!(await replaceRecipe(client, householdId, replaceRecipeId, enriched))) fail(404, 'not_found');
+        await syncUpcomingLists(client, householdId);
+        return replaceRecipeId;
+      }
       const recipe = { ...enriched, sourceUrl: null, course: draft.recipe.course ?? enriched.course };
       return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
     return c.json(await presentSaved(householdId, recipeId), 201);
+  });
+
+  app.put('/recipes/:id', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const { method, ...body } = await readBody(c, recipeEdit);
+    const householdId = c.get('householdId');
+    if (!(await ownsRecipe(pool, householdId, id))) fail(404, 'not_found');
+    const enriched = await callImporter(() => importer.enrich({ ...body, sourceUrl: null }));
+    await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const edited = { ...enriched, name: body.name, servings: body.servings };
+      if (!(await replaceRecipe(client, householdId, id, edited, method))) fail(404, 'not_found');
+      await syncUpcomingLists(client, householdId);
+    });
+    return c.json(await presentSaved(householdId, id));
   });
 
   app.patch('/recipes/:id', async (c) => {

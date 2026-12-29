@@ -1,6 +1,6 @@
 import type { Db } from './db.ts';
 import { PROVIDES } from './import/types.ts';
-import type { Course, MealType, ParsedIngredient, ParsedRecipe, Provides } from './import/types.ts';
+import type { Course, MealType, Method, ParsedIngredient, ParsedRecipe, Provides } from './import/types.ts';
 import type { Nutrition } from './nutrition/compute.ts';
 import type { PlanningRecipe } from './planner.ts';
 
@@ -184,6 +184,48 @@ export async function saveRecipe(
     ],
   );
   const recipeId = rows[0]!.id;
+  await writeParts(db, recipeId, parsed);
+  return recipeId;
+}
+
+export async function replaceRecipe(
+  db: Db,
+  householdId: number,
+  recipeId: number,
+  parsed: ParsedRecipe,
+  method?: Method,
+): Promise<boolean> {
+  const { rows } = await db.query<{ name: string }>('SELECT name FROM recipes WHERE id = $1 AND household_id = $2 FOR UPDATE', [
+    recipeId,
+    householdId,
+  ]);
+  if (!rows[0]) return false;
+  const wanted = parsed.name.trim().slice(0, MAX_NAME_LENGTH);
+  await db.query(
+    `UPDATE recipes SET name = $2, servings = COALESCE($3::integer, servings), instructions = $4, prep_steps = $5, tips = $6,
+       provides = $7, provides_checked_at = now()
+     WHERE id = $1`,
+    [
+      recipeId,
+      wanted === rows[0].name ? wanted : await availableName(db, householdId, wanted),
+      plausibleServings(parsed.servings),
+      parsed.instructions,
+      JSON.stringify(parsed.prepSteps),
+      JSON.stringify(parsed.tips),
+      PROVIDES.filter((component) => parsed.provides.includes(component)),
+    ],
+  );
+  await db.query('DELETE FROM recipe_ingredients WHERE recipe_id = $1', [recipeId]);
+  await db.query('DELETE FROM recipe_tags WHERE recipe_id = $1 AND NOT verified', [recipeId]);
+  await writeParts(db, recipeId, parsed);
+  if (method) {
+    await db.query(`DELETE FROM recipe_tags WHERE recipe_id = $1 AND kind = 'method'`, [recipeId]);
+    await db.query(`INSERT INTO recipe_tags (recipe_id, kind, value, confidence) VALUES ($1, 'method', $2, 1)`, [recipeId, method]);
+  }
+  return true;
+}
+
+async function writeParts(db: Db, recipeId: number, parsed: ParsedRecipe): Promise<void> {
   const ingredientIds = await catalogIngredients(db, parsed.ingredients);
   for (const [position, ingredient] of parsed.ingredients.entries()) {
     await db.query(
@@ -208,5 +250,4 @@ export async function saveRecipe(
       [recipeId, tag.kind, tag.value, tag.confidence],
     );
   }
-  return recipeId;
 }

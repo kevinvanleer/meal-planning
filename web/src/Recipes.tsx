@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
-import { label, MEAL_TYPES, PROVIDES, shortDate, weekdayName } from './format.ts';
+import { label, MEAL_TYPES, METHODS, PROVIDES, shortDate, weekdayName } from './format.ts';
 import { HowOften } from './HowOften.tsx';
 import { addJob, importJob, onRecipesChanged, recipesChanged, suggestJob } from './jobs.ts';
 import type { Candidate, Job } from './jobs.ts';
@@ -109,24 +109,40 @@ export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
 
 type Draft = {
   id: number;
+  note: string | null;
   amendmentsLeft: number;
   recipe: { name: string; servings: number | null; ingredientLines: string[]; instructions: string; prepSteps: string[]; tips: string[] };
 };
 
 function DraftRecipe({
   draft,
+  asked,
+  replaceId,
   onChange,
   onSaved,
   onDiscard,
 }: {
   draft: Draft;
+  asked: string;
+  replaceId?: number;
   onChange: (draft: Draft) => void;
   onSaved: (id: number) => void;
   onDiscard: () => void;
 }) {
   const [change, setChange] = useState('');
+  const [lastAsked, setLastAsked] = useState(asked);
   const [working, setWorking] = useState<'amend' | 'save' | null>(null);
   const { recipe } = draft;
+  const amend = (request: string, override = false) =>
+    act('amend', async () => {
+      onChange(await api<Draft>(`/recipes/drafts/${draft.id}/amend`, 'POST', { request, override }));
+      setLastAsked(request);
+      setChange('');
+    });
+  const save = (replaceRecipeId?: number) =>
+    act('save', async () =>
+      onSaved((await api<RecipeDetail>(`/recipes/drafts/${draft.id}/save`, 'POST', { replaceRecipeId })).id),
+    );
   const act = (kind: 'amend' | 'save', work: () => Promise<void>) => {
     if (working) return;
     setWorking(kind);
@@ -145,15 +161,19 @@ function DraftRecipe({
         {recipe.prepSteps.length > 0 && <p className="prose">{recipe.prepSteps.join('\n')}</p>}
         <p className="prose">{recipe.instructions}</p>
         {recipe.tips.length > 0 && <p className="prose muted">{recipe.tips.join('\n')}</p>}
+        {draft.note && (
+          <div className="notice">
+            <p>{draft.note}</p>
+            <button type="button" disabled={working !== null || draft.amendmentsLeft === 0} onClick={() => amend(lastAsked, true)}>
+              Do it anyway
+            </button>
+          </div>
+        )}
       </div>
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!change.trim()) return;
-          act('amend', async () => {
-            onChange(await api<Draft>(`/recipes/drafts/${draft.id}/amend`, 'POST', { request: change.trim() }));
-            setChange('');
-          });
+          if (change.trim()) amend(change.trim());
         }}
       >
         <label>
@@ -172,12 +192,13 @@ function DraftRecipe({
         </button>
         {draft.amendmentsLeft <= 3 && <small>{draft.amendmentsLeft} changes left on this draft.</small>}
       </form>
-      <button
-        className="primary wide"
-        disabled={working !== null}
-        onClick={() => act('save', async () => onSaved((await api<RecipeDetail>(`/recipes/drafts/${draft.id}/save`, 'POST')).id))}
-      >
-        {working === 'save' ? 'Saving…' : 'Save recipe'}
+      {replaceId !== undefined && (
+        <button className="primary wide" disabled={working !== null} onClick={() => save(replaceId)}>
+          {working === 'save' ? 'Saving…' : 'Replace this recipe'}
+        </button>
+      )}
+      <button className={replaceId === undefined ? 'primary wide' : 'wide'} disabled={working !== null} onClick={() => save()}>
+        {replaceId === undefined ? (working === 'save' ? 'Saving…' : 'Save recipe') : 'Save as a new recipe'}
       </button>
       <small>Saving uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
       <button className="quiet wide" disabled={working !== null} onClick={onDiscard}>
@@ -262,6 +283,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       <Modal title="New recipe" onClose={onClose}>
         <DraftRecipe
           draft={draft}
+          asked={wish.trim()}
           onChange={setDraft}
           onSaved={(id) => {
             recipesChanged();
@@ -503,20 +525,105 @@ function Suggestion({ candidate }: { candidate: Candidate }) {
   );
 }
 
-function Variation({ recipe, onClose }: { recipe: RecipeDetail; onClose: () => void }) {
+function EditRecipe({ recipe, onClose, onSaved }: { recipe: RecipeDetail; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState(recipe.name);
+  const [servings, setServings] = useState(recipe.servings);
+  const [lines, setLines] = useState(recipe.ingredients.map((ingredient) => ingredient.original).join('\n'));
+  const [instructions, setInstructions] = useState(recipe.instructions);
+  const [method, setMethod] = useState(recipe.tags.find((tag) => tag.kind === 'method')?.value ?? '');
+  const [busy, run] = useBusy();
+  return (
+    <Modal title="Edit recipe" onClose={onClose}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const ingredientLines = lines.split('\n').map((line) => line.trim()).filter(Boolean);
+          void run(async () => {
+            const saved = await attempt(() =>
+              api(`/recipes/${recipe.id}`, 'PUT', {
+                name: name.trim(),
+                servings,
+                instructions,
+                ingredientLines,
+                prepSteps: recipe.prepSteps,
+                tips: recipe.tips,
+                ...(method && { method }),
+              }),
+            );
+            if (!saved) return;
+            recipesChanged();
+            onSaved();
+            onClose();
+          });
+        }}
+      >
+        <label>
+          Name
+          <input id="edit-name" required maxLength={200} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} />
+        </label>
+        <label>
+          Serves
+          <input
+            id="edit-servings"
+            type="number"
+            min={1}
+            max={100}
+            required
+            value={servings}
+            disabled={busy}
+            onChange={(event) => setServings(Number(event.target.value))}
+          />
+        </label>
+        <label>
+          Cooked on
+          <select id="edit-method" value={method} disabled={busy} onChange={(event) => setMethod(event.target.value)}>
+            {!method && <option value="">Let Cumin decide</option>}
+            {METHODS.map((value) => (
+              <option key={value} value={value}>
+                {label(value)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Ingredients, one per line
+          <textarea id="edit-ingredients" required rows={8} value={lines} disabled={busy} onChange={(event) => setLines(event.target.value)} />
+        </label>
+        <label>
+          Instructions
+          <textarea
+            id="edit-instructions"
+            rows={8}
+            value={instructions}
+            disabled={busy}
+            onChange={(event) => setInstructions(event.target.value)}
+          />
+        </label>
+        <button className="primary wide" disabled={busy}>
+          {busy ? 'Saving. This can take a minute…' : 'Save changes'}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+function Variation({ recipe, onClose, onReplaced }: { recipe: RecipeDetail; onClose: () => void; onReplaced: () => void }) {
   const [wish, setWish] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, run] = useBusy();
   return (
-    <Modal title={`Vary ${recipe.name}`} onClose={onClose}>
+    <Modal title={`Change ${recipe.name}`} onClose={onClose}>
       {draft ? (
         <DraftRecipe
           draft={draft}
+          asked={wish.trim()}
+          replaceId={recipe.id}
           onChange={setDraft}
           onSaved={(id) => {
             recipesChanged();
             onClose();
-            open(id);
+            if (id === recipe.id) onReplaced();
+            else open(id);
           }}
           onDiscard={() => setDraft(null)}
         />
@@ -543,10 +650,10 @@ function Variation({ recipe, onClose }: { recipe: RecipeDetail; onClose: () => v
               disabled={busy}
               onChange={(event) => setWish(event.target.value)}
             />
-            <small>You get a draft to adjust. Saving adds a new recipe and leaves this one as it is.</small>
+            <small>You get a draft to adjust. Then replace this recipe or save it as a new one.</small>
           </label>
           <button className="primary" disabled={busy || !wish.trim()}>
-            {busy ? 'Writing. About 15 seconds…' : 'Write variation'}
+            {busy ? 'Writing. About 15 seconds…' : 'Show me'}
           </button>
         </form>
       )}
@@ -556,6 +663,7 @@ function Variation({ recipe, onClose }: { recipe: RecipeDetail; onClose: () => v
 
 export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[] }) {
   const [varying, setVarying] = useState(false);
+  const [editing, setEditing] = useState(false);
   const { data: recipe, error, reload } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
   const [busy, run] = useBusy();
   const patch = (body: object) =>
@@ -741,10 +849,14 @@ export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[
           </ul>
         </section>
       )}
-      <button className="wide" onClick={() => setVarying(true)}>
-        Make a variation
+      <button className="wide" onClick={() => setEditing(true)}>
+        Edit recipe
       </button>
-      {varying && <Variation recipe={recipe} onClose={() => setVarying(false)} />}
+      <button className="wide" onClick={() => setVarying(true)}>
+        Change with Cumin
+      </button>
+      {editing && <EditRecipe recipe={recipe} onClose={() => setEditing(false)} onSaved={() => void reload()} />}
+      {varying && <Variation recipe={recipe} onClose={() => setVarying(false)} onReplaced={() => void reload()} />}
       <button
         className="danger wide"
         disabled={busy}

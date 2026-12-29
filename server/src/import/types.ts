@@ -141,7 +141,7 @@ export type WeekRequest = {
 };
 
 export type BaseRecipe = { name: string; ingredientLines: string[]; instructions: string };
-export type DraftContext = { current?: RawRecipe; basedOn: BaseRecipe[] };
+export type DraftContext = { current?: RawRecipe; basedOn: BaseRecipe[]; override?: boolean };
 
 export type Importer = {
   importFromUrl(url: string): Promise<ParsedRecipe>;
@@ -150,7 +150,12 @@ export type Importer = {
   findRecipes(profile: HouseholdProfile, count: number): Promise<Candidate[]>;
   tasteToCuisines(text: string): Promise<string[]>;
   generateRecipe(request: string, profile: HouseholdProfile, course?: Course | 'either'): Promise<ParsedRecipe>;
-  draftRecipe(request: string, profile: HouseholdProfile, course: Course | undefined, context: DraftContext): Promise<RawRecipe>;
+  draftRecipe(
+    request: string,
+    profile: HouseholdProfile,
+    course: Course | undefined,
+    context: DraftContext,
+  ): Promise<{ recipe: RawRecipe; note: string | null }>;
   planDishes(profile: HouseholdProfile, wanted: WantedDishes): Promise<PlannedDish[]>;
   proposeWeek(profile: HouseholdProfile, request: WeekRequest, timeoutMs: number): Promise<WeekProposal>;
   classify(recipes: ClassifyInput[]): Promise<Classification[]>;

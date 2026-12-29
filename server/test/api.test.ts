@@ -534,6 +534,37 @@ describe('recipe drafts', () => {
     const variation = await ok(DAD, 'POST', '/recipes/drafts', { request: 'spicy', fromRecipeId: stew });
     assert.equal(variation.recipe.name, 'Stew (spicy)');
     assert.equal(await status(NEIGHBOR, 'POST', '/recipes/drafts', { request: 'spicy', fromRecipeId: stew }), 404);
+    assert.equal(variation.note, null);
+    const refused = await ok(DAD, 'POST', `/recipes/drafts/${variation.id}/amend`, { request: 'regular soy sauce' });
+    assert.equal(refused.note, 'Kept gluten-free soy sauce.');
+    const forced = await ok(DAD, 'POST', `/recipes/drafts/${variation.id}/amend`, { request: 'regular soy sauce', override: true });
+    assert.deepEqual([forced.note, forced.recipe.name.endsWith('overridden')], [null, true]);
+    const later = await ok(DAD, 'POST', `/recipes/drafts/${variation.id}/amend`, { request: 'more salt' });
+    assert.ok(later.recipe.name.endsWith('overridden'));
+  });
+
+  it('replaces a recipe in place from a draft or a hand edit, keeping its id, rating and plan', async () => {
+    const stew = await addRecipe(DAD, 'Grill Stew', ['1 lb chicken']);
+    await ok(DAD, 'PATCH', `/recipes/${stew}`, { rating: 5 });
+    const count = (await ok(DAD, 'GET', '/recipes')).recipes.length;
+    const draft = await ok(DAD, 'POST', '/recipes/drafts', { request: 'grilled', fromRecipeId: stew });
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`, { replaceRecipeId: stew }), 404);
+    const replaced = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { replaceRecipeId: stew });
+    assert.deepEqual([replaced.id, replaced.name, replaced.rating], [stew, 'Grill Stew (grilled)', 5]);
+    assert.ok(replaced.ingredients.some((ingredient: any) => ingredient.original === '1 cup grilled'));
+    assert.equal((await ok(DAD, 'GET', '/recipes')).recipes.length, count);
+
+    const edited = await ok(DAD, 'PUT', `/recipes/${stew}`, {
+      name: 'Grill Stew',
+      servings: 4,
+      instructions: 'Grill it outside.',
+      ingredientLines: ['2 lb chicken', '1 tsp salt'],
+      method: 'grill',
+    });
+    assert.deepEqual([edited.id, edited.name, edited.servings, edited.rating], [stew, 'Grill Stew', 4, 5]);
+    assert.deepEqual(edited.ingredients.map((ingredient: any) => ingredient.original), ['2 lb chicken', '1 tsp salt']);
+    assert.deepEqual(edited.tags.filter((tag: any) => tag.kind === 'method').map((tag: any) => tag.value), ['grill']);
+    assert.equal(await status(NEIGHBOR, 'PUT', `/recipes/${stew}`, { name: 'x', servings: 1, ingredientLines: ['1 egg'] }), 404);
   });
 });
 
