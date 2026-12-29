@@ -86,12 +86,6 @@ export const fakeImporter: Importer = {
       provides: ['protein' as const],
     }));
   },
-  async generateRecipe(request, profile, course) {
-    calls.profiles.push(profile);
-    if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
-    if (request.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
-    return { ...parse(imported), name: 'Generated Tacos', course: course === 'side' ? 'side' : 'main', sourceUrl: null, servings: profile.defaultServings ?? 3 };
-  },
   async draftRecipe(request, profile, course, { current, basedOn, override }) {
     if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
     const from = current ?? basedOn[0];

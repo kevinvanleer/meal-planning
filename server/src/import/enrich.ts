@@ -12,7 +12,7 @@ function answer<T extends z.ZodType>(value: T) {
   return z.object({ value, confidence });
 }
 
-export const answerFields = {
+const answerFields = {
   ingredients: z.array(
     z.object({
       line: z.number().int().min(0),
@@ -34,9 +34,9 @@ export const answerFields = {
   provides: z.array(z.enum(PROVIDES)),
 };
 
-export type Answers = z.infer<z.ZodObject<typeof answerFields>>;
+type Answers = z.infer<z.ZodObject<typeof answerFields>>;
 
-export function followsLines(items: Answers['ingredients'], lineCount: number): boolean {
+function followsLines(items: Answers['ingredients'], lineCount: number): boolean {
   return items.length === lineCount && items.every((item, index) => item.line === index);
 }
 
@@ -50,7 +50,7 @@ function answersSchema(lineCount: number) {
 export const PROVIDES_INSTRUCTION =
   '- provides: a plain list out of "protein", "carb" and "veg", only those the dish supplies a meaningful serving of (a steak, rice and broccoli bowl has all three; grilled chicken breast is protein; mashed potatoes are carb; garlic green beans are veg; chicken fajitas with peppers and onions are protein and veg, plus carb if tortillas are in the recipe). Aromatics, seasonings and garnish never count as veg.';
 
-export const ANSWER_INSTRUCTIONS = [
+const ANSWER_INSTRUCTIONS = [
   'For every ingredient line, in order, with `line` equal to its zero-based position:',
   '- name: the canonical grocery item, lowercase, singular, generic, no brand, no preparation words ("boneless skinless chicken breast, diced" is "chicken breast"). Keep dietary qualifiers such as "gluten-free" or "dairy-free".',
   '- aisle: the grocery store section.',
@@ -88,7 +88,7 @@ export async function enrich(raw: RawRecipe): Promise<ParsedRecipe> {
   return assemble(raw, answers);
 }
 
-export function assemble(raw: RawRecipe, answers: Answers): ParsedRecipe {
+function assemble(raw: RawRecipe, answers: Answers): ParsedRecipe {
   const allergens = new Map<Allergen, number>();
   const ingredients = raw.ingredientLines.map((original, index) => {
     const found = answers.ingredients[index]!;

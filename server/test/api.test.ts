@@ -580,25 +580,29 @@ describe('generated recipes', () => {
   const writer = createApp({
     importer: {
       ...fakeImporter,
-      async generateRecipe(request, profile) {
+      async draftRecipe(request, profile, course, context) {
         requests.push([request, profile]);
         if (request === 'a poem') throw new ImportError('no_recipe', 'Not a recipe request');
-        const raw = { name: 'Lemon Chicken', servings: 4, instructions: 'Cook.', prepSteps: [], tips: [] };
-        return fakeImporter.enrich({ ...raw, sourceUrl: 'https://example.com/made-up', ingredientLines: ['1 lb chicken'] });
+        if (request === 'model-down') throw new ImportError('model_failed', 'The AI model call failed');
+        return fakeImporter.draftRecipe(request, profile, course, context);
       },
     },
   });
-  const generate = (body: unknown) => {
+  const post = (path: string, body: unknown) => {
     process.env.DEV_AUTH_EMAIL = DAD;
-    return writer.request('/api/recipes/generate', { method: 'POST', body: JSON.stringify(body) });
+    return writer.request(`/api/recipes/drafts${path}`, { method: 'POST', body: JSON.stringify(body) });
+  };
+  const saveDraft = async (request: string) => {
+    const { id, version } = (await (await post('', { request })).json()) as { id: number; version: string };
+    return post(`/${id}/save`, { version });
   };
 
   it('saves a shared, generated recipe whose copies stay generated', async () => {
     await ok(DAD, 'POST', '/members', { name: 'Mom', restrictions: ['gluten'] });
-    const response = await generate({ request: '  lemon chicken  ' });
+    const response = await saveDraft('  lemon chicken  ');
     assert.equal(response.status, 201);
     const recipe: any = await response.json();
-    assert.deepEqual([recipe.name, recipe.sourceUrl, recipe.generated, recipe.shared], ['Lemon Chicken', null, true, true]);
+    assert.deepEqual([recipe.name, recipe.sourceUrl, recipe.generated, recipe.shared], ['Draft lemon chicken', null, true, true]);
     const [request, profile] = requests.at(-1)!;
     assert.deepEqual([request, profile.restrictions, profile.defaultServings], ['lemon chicken', ['gluten'], 3]);
     assert.equal((await ok(DAD, 'GET', '/recipes')).recipes[0].generated, true);
@@ -607,24 +611,28 @@ describe('generated recipes', () => {
     assert.equal((await ok(DAD, 'POST', '/imports/url', { url: 'https://example.com/tacos' })).generated, false);
   });
 
-  it('counts failures and successes toward the cap', async () => {
-    await pool.query("UPDATE households SET import_cap_monthly = 2 WHERE name = 'Ours'");
-    const refused = await generate({ request: 'a poem' });
-    assert.equal(refused.status, 422);
-    assert.equal(((await refused.json()) as { error: string }).error, 'no_recipe');
-    assert.equal((await generate({ request: 'lemon chicken' })).status, 201);
-    const calls = requests.length;
-    assert.equal((await generate({ request: 'lemon chicken' })).status, 429);
-    assert.equal(requests.length, calls);
+  it('maps writer failures, and counts saves toward the cap', async () => {
+    const refusals = [];
+    for (const request of ['a poem', 'model-down']) {
+      const response = await post('', { request });
+      refusals.push([response.status, ((await response.json()) as { error: string }).error]);
+    }
+    assert.deepEqual(refusals, [[422, 'no_recipe'], [502, 'model_failed']]);
+    await pool.query("UPDATE households SET import_cap_monthly = 1 WHERE name = 'Ours'");
+    assert.equal((await saveDraft('lemon chicken')).status, 201);
+    assert.equal((await saveDraft('beef stew')).status, 429);
     const { rows } = await pool.query('SELECT source_kind FROM import_log');
-    assert.deepEqual(rows.map((row) => row.source_kind), ['generated', 'generated']);
+    assert.deepEqual(rows.map((row) => row.source_kind), ['generated']);
   });
 
-  it('rejects empty, oversized and NUL requests before spending the cap', async () => {
+  it('rejects empty, oversized, NUL and unknown-course requests before asking the writer', async () => {
+    const calls = requests.length;
     for (const request of ['   ', 'x'.repeat(501), 'soup\0', undefined]) {
-      assert.equal((await generate({ request })).status, 400);
+      assert.equal((await post('', { request })).status, 400);
     }
-    assert.equal((await pool.query('SELECT 1 FROM import_log')).rowCount, 0);
+    assert.equal((await post('', { request: 'beans', course: 'soup' })).status, 400);
+    assert.equal(requests.length, calls);
+    assert.equal((await pool.query('SELECT 1 FROM recipe_drafts')).rowCount, 0);
   });
 });
 
@@ -1059,8 +1067,8 @@ describe('sides', () => {
     assert.equal((await ok(NEIGHBOR, 'POST', `/recipes/shared/${id}/add`)).course, 'side');
     const { candidates } = await ok(DAD, 'POST', '/suggestions', { count: 2 });
     assert.deepEqual(candidates.map((candidate: any) => candidate.course), ['main', 'side']);
-    assert.equal((await ok(DAD, 'POST', '/recipes/generate', { request: 'beans', course: 'side' })).course, 'side');
-    assert.equal(await status(DAD, 'POST', '/recipes/generate', { request: 'beans', course: 'soup' }), 400);
+    const { id: draftId, version } = await ok(DAD, 'POST', '/recipes/drafts', { request: 'beans', course: 'side' });
+    assert.equal((await ok(DAD, 'POST', `/recipes/drafts/${draftId}/save`, { version })).course, 'side');
   });
 
   it('adds, replaces and removes sides in order, with nutrition and course', async () => {
@@ -1718,6 +1726,7 @@ describe('starter', () => {
   function kitchen(dishes: [string, Dish][], broken: string[] = []) {
     const menu = new Map(dishes);
     const log = { planned: [] as WantedDishes[], written: [] as string[] };
+    const usual: Dish = { course: 'main', provides: ['protein'], protein: 'beef', line: '1 lb beef' };
     const importer: Importer = {
       ...fakeImporter,
       async findRecipes() {
@@ -1733,21 +1742,24 @@ describe('starter', () => {
             .map(([name]) => ({ name, course }));
         return [...of('main', wanted.mains), ...of('side', wanted.sides)];
       },
-      async generateRecipe(name, profile, course) {
+      async draftRecipe(name, profile, course) {
         log.written.push(name);
         if (broken.includes(name)) throw new ImportError('model_failed', 'The AI model call failed');
-        const usual: Dish = { course: 'main', provides: ['protein'], protein: 'beef', line: '1 lb beef' };
-        const dish = menu.get(name) ?? usual;
-        const recipe = await fakeImporter.enrich({
+        const recipe = {
           name: menu.has(name) ? name : `Homemade ${name}`,
           sourceUrl: null,
           servings: profile.defaultServings ?? 4,
           instructions: 'Cook.',
           prepSteps: [],
           tips: [],
-          ingredientLines: [dish.line],
-          course: course === 'either' ? dish.course : (course ?? 'main'),
-        });
+          ingredientLines: [(menu.get(name) ?? usual).line],
+          ...(course && { course }),
+        };
+        return { recipe, note: null };
+      },
+      async enrich(raw) {
+        const dish = menu.get(raw.name) ?? usual;
+        const recipe = await fakeImporter.enrich({ ...raw, course: raw.course ?? dish.course });
         return { ...recipe, provides: dish.provides, tags: [{ kind: 'protein', value: dish.protein, confidence: 1 }] };
       },
     };
@@ -1847,7 +1859,8 @@ describe('starter', () => {
 
   it('marks only what it wrote on its own as filler, and writes less when the household has recipes', async () => {
     for (let index = 0; index < 4; index += 1) await addRecipe(DAD, `Ours ${index}`, ['1 lb beef']);
-    await ok(DAD, 'POST', '/recipes/generate', { request: 'tacos' });
+    const { id: draftId, version } = await ok(DAD, 'POST', '/recipes/drafts', { request: 'tacos' });
+    await ok(DAD, 'POST', `/recipes/drafts/${draftId}/save`, { version });
     const { step } = kitchen([...mains(20), ...sides(12)]);
     const result = await step();
     assert.deepEqual([result.mains, result.added], [10, 11]);
@@ -1920,6 +1933,19 @@ describe('starter', () => {
     assert.deepEqual((await ownNames()).sort(), ['Main 0', 'Main 2', 'Main 3']);
   });
 
+  it('refuses to write what breaks any member\'s restriction, even someone who rarely eats along', async () => {
+    await ok(DAD, 'POST', '/members', { name: 'Son', restrictions: ['gluten'], usuallyEats: false });
+    const breaded: [string, Dish] = ['Breaded', { course: 'main', provides: ['protein'], protein: 'fish', line: '1 cup flour' }];
+    const { step, log } = kitchen([breaded, ...mains(2)]);
+    await step();
+    assert.ok(log.written.includes('Breaded'));
+    assert.deepEqual((await ownNames()).sort(), ['Main 0', 'Main 1']);
+    await ok(DAD, 'POST', '/members', { name: 'Aunt', restrictions: ['vegetarian'], usuallyEats: false });
+    await pool.query('DELETE FROM recipes');
+    await kitchen(mains(2)).step();
+    assert.deepEqual(await ownNames(), []);
+  });
+
   it('runs one step at a time per household, and recovers from one that died', async () => {
     const { step, log } = kitchen([...mains(20), ...sides(12)]);
     const results = await Promise.all([step(), step()]);
@@ -1945,10 +1971,10 @@ describe('starter', () => {
     let started = 0;
     const slow: Importer = {
       ...importer,
-      async generateRecipe(...request) {
+      async draftRecipe(...request) {
         started += 1;
         await release.promise;
-        return importer.generateRecipe(...request);
+        return importer.draftRecipe(...request);
       },
     };
     const slowApp = createApp({ importer: slow });

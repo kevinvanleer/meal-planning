@@ -57,11 +57,11 @@ const recipePatch = z.object({
   householdOk: z.boolean().optional(),
 });
 const importUrl = z.object({ url: z.url({ protocol: /^https?$/ }).max(2000) });
-const generateRequest = z.object({
+const draftStart = z.object({
   request: z.string().trim().min(1).max(500),
   course: z.enum(COURSES).optional(),
+  fromRecipeId: idSchema.optional(),
 });
-const draftStart = generateRequest.extend({ fromRecipeId: idSchema.optional() });
 const draftAmend = z.object({ request: z.string().trim().min(1).max(500), override: z.boolean().optional() });
 const DRAFTS_PER_DAY = 20;
 const AMENDMENTS_PER_DRAFT = 10;
@@ -239,20 +239,6 @@ export function recipeRoutes(importer: Importer) {
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       return saveRecipe(client, householdId, { ...enriched, name: body.name, servings: body.servings });
-    });
-    return c.json(await presentSaved(householdId, recipeId), 201);
-  });
-
-  app.post('/recipes/generate', async (c) => {
-    const { request, course } = await readBody(c, generateRequest);
-    const householdId = c.get('householdId');
-    const profile = await loadProfile(householdId);
-    await reserveImport(householdId, 'generated');
-    const written = await callImporter(() => importer.generateRecipe(request, profile, course));
-    const recipeId = await tx(async (client) => {
-      await lockHousehold(client, householdId);
-      const recipe = { ...written, sourceUrl: null, course: course ?? written.course };
-      return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
     return c.json(await presentSaved(householdId, recipeId), 201);
   });

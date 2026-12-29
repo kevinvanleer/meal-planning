@@ -210,7 +210,9 @@ async function fillBox(
   }
 
   async function keep(written: ParsedRecipe, { favorite }: { favorite: boolean }): Promise<Course | null> {
-    if (!isUsable(asPlanningRecipe(written))) return null;
+    const planned = asPlanningRecipe(written);
+    const everyMember = { restrictions: profile.restrictions, usuallyEats: true };
+    if (!isUsable(planned) || !isSafeFor(planned, [everyMember])) return null;
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       const { names, missing } = await openBox(client);
@@ -235,11 +237,14 @@ async function fillBox(
     }
   }
 
-  function write(name: string, course: Course | 'either', excludeNames: string[]): Promise<Course | null> {
+  function write(name: string, course: Course | undefined, excludeNames: string[]): Promise<Course | null> {
     return attempt(async () => {
       await reserveImport(householdId, 'generated');
-      const written = await callImporter(() => importer.generateRecipe(name, { ...profile, excludeNames }, course));
-      return keep({ ...written, sourceUrl: null }, { favorite: course === 'either' });
+      const written = await callImporter(async () => {
+        const { recipe } = await importer.draftRecipe(name, { ...profile, excludeNames }, course, { basedOn: [] });
+        return importer.enrich(recipe);
+      });
+      return keep(written, { favorite: course === undefined });
     });
   }
 
@@ -263,7 +268,7 @@ async function fillBox(
 
     const writeFavorites = async () => {
       for (let favorite = wishes.shift(); favorite; favorite = wishes.shift()) {
-        const saved = await write(favorite, 'either', ownNames);
+        const saved = await write(favorite, undefined, ownNames);
         if (saved !== 'main') open.main += 1;
         if (saved === 'side') open.side -= 1;
       }

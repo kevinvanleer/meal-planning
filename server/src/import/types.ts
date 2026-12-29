@@ -149,7 +149,6 @@ export type Importer = {
   enrich(raw: RawRecipe): Promise<ParsedRecipe>;
   findRecipes(profile: HouseholdProfile, count: number): Promise<Candidate[]>;
   tasteToCuisines(text: string): Promise<string[]>;
-  generateRecipe(request: string, profile: HouseholdProfile, course?: Course | 'either'): Promise<ParsedRecipe>;
   draftRecipe(
     request: string,
     profile: HouseholdProfile,
