@@ -31,7 +31,12 @@ export function useLoad<T>(load: () => Promise<T>, key: string) {
 }
 
 export function Pending({ error, retry }: { error?: string; retry: () => unknown }) {
-  if (!error) return <p className="muted status">Loading…</p>;
+  if (!error)
+    return (
+      <p className="muted status">
+        <Spinner /> Loading…
+      </p>
+    );
   return (
     <div className="status" role="alert">
       <p>{error}</p>
@@ -50,7 +55,7 @@ export function Waiting({ since, children }: { since: number; children: string }
   }, []);
   return (
     <p className="notice">
-      <progress aria-label="Working" />
+      <Spinner />{' '}
       {children} <span aria-hidden="true">{Math.max(0, Math.round((now - since) / 1000))} s</span>
     </p>
   );
@@ -62,7 +67,12 @@ export function PlanningWeek({ since }: { since: number }) {
     const timer = setTimeout(() => setSlow(true), Math.max(0, since + SLOW_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [since]);
-  return slow ? <Waiting since={since}>Cumin is planning your week…</Waiting> : <p className="muted status">Loading…</p>;
+  if (slow) return <Waiting since={since}>Cumin is planning your week…</Waiting>;
+  return (
+    <p className="muted status">
+      <Spinner /> Loading…
+    </p>
+  );
 }
 
 export function useBusy() {
@@ -78,21 +88,77 @@ export function useBusy() {
   return [busy, run] as const;
 }
 
+export const Spinner = () => <span className="spinner" aria-hidden="true" />;
+
+function isolate(element: HTMLElement): () => void {
+  const hidden: HTMLElement[] = [];
+  for (let node = element; node !== document.body && node.parentElement; node = node.parentElement) {
+    for (const other of node.parentElement.children) {
+      if (other !== node && other instanceof HTMLElement && !other.inert && other.getAttribute('role') !== 'status') {
+        other.inert = true;
+        hidden.push(other);
+      }
+    }
+  }
+  return () => hidden.forEach((other) => (other.inert = false));
+}
+
+let openPages = 0;
+let dropEntry: ReturnType<typeof setTimeout> | undefined;
+
+window.addEventListener('popstate', (event) => {
+  if (event.state?.page && openPages === 0) history.back();
+});
+
+function holdEntry(): () => void {
+  clearTimeout(dropEntry);
+  openPages += 1;
+  return () => {
+    openPages -= 1;
+    dropEntry = setTimeout(() => {
+      if (openPages === 0 && history.state?.page) history.back();
+    });
+  };
+}
+
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const page = useRef<HTMLElement>(null);
+  useEffect(holdEntry, []);
   useEffect(() => {
-    if (!ref.current?.open) ref.current?.showModal();
+    const opener = document.activeElement;
+    const reveal = isolate(page.current!);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') history.back();
+    };
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('keydown', escape);
+      reveal();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
   }, []);
+  useEffect(() => {
+    if (!history.state?.page) history.pushState({ page: title }, '');
+    const back = () => close.current();
+    window.addEventListener('popstate', back);
+    heading.current?.focus();
+    return () => window.removeEventListener('popstate', back);
+  }, [title]);
   return (
-    <dialog ref={ref} onClose={onClose} aria-label={title}>
-      <header className="row spread">
-        <h2>{title}</h2>
-        <button className="quiet" onClick={onClose}>
-          Close
+    <section ref={page} className="page" aria-label={title}>
+      <div>
+        <button type="button" className="link back" onClick={() => history.back()}>
+          ‹ Back
         </button>
-      </header>
-      {children}
-    </dialog>
+        <h1 ref={heading} tabIndex={-1}>
+          {title}
+        </h1>
+        {children}
+      </div>
+    </section>
   );
 }
 

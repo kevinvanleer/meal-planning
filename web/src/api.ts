@@ -31,7 +31,41 @@ export async function request(path: string, init: RequestInit = {}): Promise<Res
   return response;
 }
 
+let pressed: HTMLButtonElement | null = null;
+const waiting = new WeakMap<HTMLButtonElement, number>();
+
+if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'click',
+    (event) => {
+      pressed = event.target instanceof Element ? event.target.closest('button') : null;
+    },
+    true,
+  );
+}
+
+function markBusy(): () => void {
+  const button = pressed;
+  if (!button) return () => {};
+  waiting.set(button, (waiting.get(button) ?? 0) + 1);
+  button.setAttribute('aria-busy', 'true');
+  return () => {
+    const left = (waiting.get(button) ?? 1) - 1;
+    waiting.set(button, left);
+    if (left === 0) button.removeAttribute('aria-busy');
+  };
+}
+
 export async function api<T = void>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const done = method === 'GET' ? () => {} : markBusy();
+  try {
+    return await send<T>(path, method, body);
+  } finally {
+    done();
+  }
+}
+
+async function send<T>(path: string, method: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method };
   if (body instanceof Blob) {
     init.body = body;
