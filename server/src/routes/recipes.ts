@@ -11,6 +11,7 @@ import { COURSES, TAG_KINDS } from '../import/types.ts';
 import type { BaseRecipe, HouseholdProfile, Importer, MealType, ParsedRecipe, RawRecipe } from '../import/types.ts';
 import { updateRecipeNutrition } from '../nutrition/index.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
+import type { RecipeDetail } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
 import { getHousehold, listMembers } from './account.ts';
 
@@ -54,16 +55,27 @@ const generateRequest = z.object({
   request: z.string().trim().min(1).max(500),
   course: z.enum(COURSES).optional(),
 });
-const draftStart = generateRequest;
+const draftStart = generateRequest.extend({ fromRecipeId: idSchema.optional() });
 const draftAmend = z.object({ request: z.string().trim().min(1).max(500) });
 const DRAFTS_PER_DAY = 20;
 const AMENDMENTS_PER_DRAFT = 10;
 
 const suggestionRequest = z.object({ count: z.number().int().min(1).max(10).default(5) });
 
+const baseOf = ({ name, ingredients, instructions }: RecipeDetail): BaseRecipe => ({
+  name,
+  ingredientLines: ingredients.map((ingredient) => ingredient.original),
+  instructions,
+});
+
 const words = (text: string) => text.toLowerCase().match(/[a-z]{3,}/g) ?? [];
 
-async function recipesNamedIn(householdId: number, request: string): Promise<BaseRecipe[]> {
+async function recipesNamedIn(householdId: number, request: string, fromRecipeId?: number): Promise<BaseRecipe[]> {
+  if (fromRecipeId) {
+    const recipe = await getRecipe(pool, householdId, fromRecipeId);
+    if (!recipe) fail(404, 'not_found');
+    return [baseOf(recipe)];
+  }
   const asked = new Set(words(request));
   const named = (await listRecipes(pool, householdId))
     .filter((recipe) => {
@@ -72,13 +84,7 @@ async function recipesNamedIn(householdId: number, request: string): Promise<Bas
     })
     .slice(0, 2);
   const found = await Promise.all(named.map((recipe) => getRecipe(pool, householdId, recipe.id)));
-  return found
-    .filter((recipe) => recipe !== undefined)
-    .map(({ name, ingredients, instructions }) => ({
-      name,
-      ingredientLines: ingredients.map((ingredient) => ingredient.original),
-      instructions,
-    }));
+  return found.filter((recipe) => recipe !== undefined).map(baseOf);
 }
 
 type Draft = { id: number; recipe: RawRecipe; amendments: number };
@@ -235,8 +241,10 @@ export function recipeRoutes(importer: Importer) {
   });
 
   app.post('/recipes/drafts', async (c) => {
-    const { request, course } = await readBody(c, draftStart);
+    const { request, fromRecipeId, ...body } = await readBody(c, draftStart);
     const householdId = c.get('householdId');
+    const basedOn = await recipesNamedIn(householdId, request, fromRecipeId);
+    const course = body.course ?? (fromRecipeId ? (await getRecipe(pool, householdId, fromRecipeId))?.course : undefined);
     const draftId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       await client.query(`DELETE FROM recipe_drafts WHERE household_id = $1 AND created_at < now() - interval '7 days'`, [householdId]);
@@ -251,7 +259,7 @@ export function recipeRoutes(importer: Importer) {
       if (!rows[0]) fail(429, 'draft_cap_reached');
       return rows[0].id;
     });
-    const [profile, basedOn] = await Promise.all([loadProfile(householdId), recipesNamedIn(householdId, request)]);
+    const profile = await loadProfile(householdId);
     const recipe = await callImporter(() => importer.draftRecipe(request, profile, course, { basedOn }));
     await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [draftId, JSON.stringify(recipe)]);
     return c.json(presentDraft({ id: draftId, recipe, amendments: 0 }), 201);

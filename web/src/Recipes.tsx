@@ -503,7 +503,59 @@ function Suggestion({ candidate }: { candidate: Candidate }) {
   );
 }
 
+function Variation({ recipe, onClose }: { recipe: RecipeDetail; onClose: () => void }) {
+  const [wish, setWish] = useState('');
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [busy, run] = useBusy();
+  return (
+    <Modal title={`Vary ${recipe.name}`} onClose={onClose}>
+      {draft ? (
+        <DraftRecipe
+          draft={draft}
+          onChange={setDraft}
+          onSaved={(id) => {
+            recipesChanged();
+            onClose();
+            open(id);
+          }}
+          onDiscard={() => setDraft(null)}
+        />
+      ) : (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!wish.trim()) return;
+            void run(async () => {
+              await attempt(async () =>
+                setDraft(await api<Draft>('/recipes/drafts', 'POST', { request: wish.trim(), fromRecipeId: recipe.id })),
+              );
+            });
+          }}
+        >
+          <label>
+            What should be different?
+            <input
+              id="variation-wish"
+              required
+              maxLength={500}
+              value={wish}
+              placeholder="use chicken breast instead"
+              disabled={busy}
+              onChange={(event) => setWish(event.target.value)}
+            />
+            <small>You get a draft to adjust. Saving adds a new recipe and leaves this one as it is.</small>
+          </label>
+          <button className="primary" disabled={busy || !wish.trim()}>
+            {busy ? 'Writing. About 15 seconds…' : 'Write variation'}
+          </button>
+        </form>
+      )}
+    </Modal>
+  );
+}
+
 export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[] }) {
+  const [varying, setVarying] = useState(false);
   const { data: recipe, error, reload } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
   const [busy, run] = useBusy();
   const patch = (body: object) =>
@@ -689,6 +741,10 @@ export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[
           </ul>
         </section>
       )}
+      <button className="wide" onClick={() => setVarying(true)}>
+        Make a variation
+      </button>
+      {varying && <Variation recipe={recipe} onClose={() => setVarying(false)} />}
       <button
         className="danger wide"
         disabled={busy}

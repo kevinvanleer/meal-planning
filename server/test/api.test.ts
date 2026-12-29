@@ -530,6 +530,10 @@ describe('recipe drafts', () => {
     for (let turn = 0; turn < 10; turn += 1) await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'salt' });
     assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'salt' }), 409);
     assert.equal(await status(DAD, 'POST', '/recipes/drafts', { request: 'not food' }), 422);
+    const stew = await addRecipe(DAD, 'Stew', ['1 lb chicken']);
+    const variation = await ok(DAD, 'POST', '/recipes/drafts', { request: 'spicy', fromRecipeId: stew });
+    assert.equal(variation.recipe.name, 'Stew (spicy)');
+    assert.equal(await status(NEIGHBOR, 'POST', '/recipes/drafts', { request: 'spicy', fromRecipeId: stew }), 404);
   });
 });
 
