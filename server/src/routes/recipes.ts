@@ -8,7 +8,7 @@ import { callImporter, fail, idSchema, mealTypesSchema, providesSchema, readBody
 import type { AppEnv } from '../http.ts';
 import { reserveImport } from '../importCap.ts';
 import { COURSES, TAG_KINDS } from '../import/types.ts';
-import type { HouseholdProfile, Importer, MealType, ParsedRecipe } from '../import/types.ts';
+import type { BaseRecipe, HouseholdProfile, Importer, MealType, ParsedRecipe, RawRecipe } from '../import/types.ts';
 import { updateRecipeNutrition } from '../nutrition/index.ts';
 import { getRecipe, listRecipes, ownsRecipe, saveRecipe } from '../recipes.ts';
 import { copyRecipe, listSharedWith, recipeIdentity } from '../sharedRecipes.ts';
@@ -54,7 +54,49 @@ const generateRequest = z.object({
   request: z.string().trim().min(1).max(500),
   course: z.enum(COURSES).optional(),
 });
+const draftStart = generateRequest;
+const draftAmend = z.object({ request: z.string().trim().min(1).max(500) });
+const DRAFTS_PER_DAY = 20;
+const AMENDMENTS_PER_DRAFT = 10;
+
 const suggestionRequest = z.object({ count: z.number().int().min(1).max(10).default(5) });
+
+const words = (text: string) => text.toLowerCase().match(/[a-z]{3,}/g) ?? [];
+
+async function recipesNamedIn(householdId: number, request: string): Promise<BaseRecipe[]> {
+  const asked = new Set(words(request));
+  const named = (await listRecipes(pool, householdId))
+    .filter((recipe) => {
+      const name = words(recipe.name);
+      return name.length >= 2 && name.every((word) => asked.has(word));
+    })
+    .slice(0, 2);
+  const found = await Promise.all(named.map((recipe) => getRecipe(pool, householdId, recipe.id)));
+  return found
+    .filter((recipe) => recipe !== undefined)
+    .map(({ name, ingredients, instructions }) => ({
+      name,
+      ingredientLines: ingredients.map((ingredient) => ingredient.original),
+      instructions,
+    }));
+}
+
+type Draft = { id: number; recipe: RawRecipe; amendments: number };
+
+const presentDraft = ({ id, recipe, amendments }: Draft) => ({
+  id,
+  recipe,
+  amendmentsLeft: AMENDMENTS_PER_DRAFT - amendments,
+});
+
+async function loadDraft(householdId: number, id: number): Promise<Draft> {
+  const { rows } = await pool.query<Draft>(
+    'SELECT id, recipe, amendments FROM recipe_drafts WHERE household_id = $1 AND id = $2',
+    [householdId, id],
+  );
+  if (!rows[0]) fail(404, 'not_found');
+  return rows[0];
+}
 
 export function normalizeUrl(input: string): string {
   const url = new URL(input);
@@ -187,6 +229,65 @@ export function recipeRoutes(importer: Importer) {
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
       const recipe = { ...written, sourceUrl: null, course: course ?? written.course };
+      return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
+    });
+    return c.json(await presentSaved(householdId, recipeId), 201);
+  });
+
+  app.post('/recipes/drafts', async (c) => {
+    const { request, course } = await readBody(c, draftStart);
+    const householdId = c.get('householdId');
+    const draftId = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      await client.query(`DELETE FROM recipe_drafts WHERE household_id = $1 AND created_at < now() - interval '7 days'`, [householdId]);
+      const { rows } = await client.query<{ id: number }>(
+        `INSERT INTO recipe_drafts (household_id, recipe, course)
+         SELECT $1, '{}', $2
+         WHERE (SELECT count(*) FROM recipe_drafts d
+                WHERE d.household_id = $1 AND d.created_at > now() - interval '1 day') < $3
+         RETURNING id`,
+        [householdId, course ?? null, DRAFTS_PER_DAY],
+      );
+      if (!rows[0]) fail(429, 'draft_cap_reached');
+      return rows[0].id;
+    });
+    const [profile, basedOn] = await Promise.all([loadProfile(householdId), recipesNamedIn(householdId, request)]);
+    const recipe = await callImporter(() => importer.draftRecipe(request, profile, course, { basedOn }));
+    await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [draftId, JSON.stringify(recipe)]);
+    return c.json(presentDraft({ id: draftId, recipe, amendments: 0 }), 201);
+  });
+
+  app.post('/recipes/drafts/:id/amend', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const { request } = await readBody(c, draftAmend);
+    const householdId = c.get('householdId');
+    const draft = await loadDraft(householdId, id);
+    if (!draft.recipe.name) fail(404, 'not_found');
+    const reserved = await pool.query(
+      'UPDATE recipe_drafts SET amendments = amendments + 1 WHERE household_id = $1 AND id = $2 AND amendments < $3',
+      [householdId, id, AMENDMENTS_PER_DRAFT],
+    );
+    if (reserved.rowCount === 0) fail(409, 'draft_limit_reached');
+    const profile = await loadProfile(householdId);
+    const recipe = await callImporter(() =>
+      importer.draftRecipe(request, profile, draft.recipe.course, { current: draft.recipe, basedOn: [] }),
+    );
+    await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [id, JSON.stringify(recipe)]);
+    return c.json(presentDraft({ id, recipe, amendments: draft.amendments + 1 }));
+  });
+
+  app.post('/recipes/drafts/:id/save', async (c) => {
+    const id = readParam(c, 'id', idSchema);
+    const householdId = c.get('householdId');
+    const draft = await loadDraft(householdId, id);
+    if (!draft.recipe.name) fail(404, 'not_found');
+    await reserveImport(householdId, 'generated');
+    const enriched = await callImporter(() => importer.enrich(draft.recipe));
+    const recipeId = await tx(async (client) => {
+      await lockHousehold(client, householdId);
+      const claimed = await client.query('DELETE FROM recipe_drafts WHERE household_id = $1 AND id = $2', [householdId, id]);
+      if (claimed.rowCount === 0) fail(404, 'not_found');
+      const recipe = { ...enriched, sourceUrl: null, course: draft.recipe.course ?? enriched.course };
       return saveRecipe(client, householdId, recipe, { shared: true, generated: true });
     });
     return c.json(await presentSaved(householdId, recipeId), 201);

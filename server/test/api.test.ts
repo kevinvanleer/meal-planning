@@ -243,6 +243,7 @@ describe('admin', () => {
     await ok(DAD, 'DELETE', `/meals/${MONDAY}`);
     await ok(DAD, 'POST', `/weeks/${NEXT_MONDAY}/generate`);
     await ok(DAD, 'POST', '/invites', { email: 'pending@example.com' });
+    await ok(DAD, 'POST', '/recipes/drafts', { request: 'soup' });
     await ok(NEIGHBOR, 'POST', `/recipes/shared/${stew}/add`);
     await ok(MOM, 'GET', '/me');
     const { id } = (await ok(DAD, 'GET', '/me')).household;
@@ -493,6 +494,42 @@ describe('recipes and imports', () => {
       mealComponents: ['protein', 'carb', 'veg'],
       preferences: {},
     });
+  });
+});
+
+describe('recipe drafts', () => {
+  it('drafts, amends and saves a new recipe without touching the one it started from', async () => {
+    const before = (await ok(DAD, 'GET', '/recipes')).recipes.length;
+    const typed = await ok(DAD, 'POST', '/recipes', {
+      name: 'Pork Tenderloin Marinade',
+      servings: 3,
+      instructions: 'Grill.',
+      ingredientLines: ['2 lb pork tenderloin', '3 Tbsp brown sugar'],
+    });
+    const draft = await ok(DAD, 'POST', '/recipes/drafts', { request: 'pork tenderloin marinade but chicken breast' });
+    assert.match(draft.recipe.name, /^Pork Tenderloin Marinade \(/);
+    assert.equal(draft.amendmentsLeft, 10);
+    assert.ok(draft.recipe.ingredientLines.includes('3 Tbsp brown sugar'));
+    assert.equal((await ok(DAD, 'GET', '/recipes')).recipes.length, before + 1);
+
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'less sugar' }), 404);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`), 404);
+
+    const amended = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'less sugar' });
+    assert.equal(amended.amendmentsLeft, 9);
+    assert.ok(amended.recipe.name.endsWith('(less sugar)'));
+
+    const saved = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`);
+    assert.deepEqual([saved.name, saved.generated, saved.sourceUrl], [amended.recipe.name, true, null]);
+    assert.equal((await ok(DAD, 'GET', `/recipes/${typed.id}`)).name, 'Pork Tenderloin Marinade');
+    assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/save`), 404);
+  });
+
+  it('stops after ten amendments and refuses requests that are not food', async () => {
+    const draft = await ok(DAD, 'POST', '/recipes/drafts', { request: 'beef stew' });
+    for (let turn = 0; turn < 10; turn += 1) await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'salt' });
+    assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'salt' }), 409);
+    assert.equal(await status(DAD, 'POST', '/recipes/drafts', { request: 'not food' }), 422);
   });
 });
 

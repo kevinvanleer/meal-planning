@@ -57,6 +57,8 @@ const MESSAGES: Record<string, string> = {
   unsupported_file_type: 'Use a PDF, PNG, JPEG or WebP file.',
   empty_file: 'That file is empty.',
   import_cap_reached: "You've reached this month's import limit.",
+  draft_cap_reached: "That's a lot of drafts for one day. Try again tomorrow.",
+  draft_limit_reached: 'This draft has had ten changes. Save it, or start a new one.',
   model_failed: 'The recipe helper is unavailable right now. Try again in a minute.',
   invalid_model_response: "That didn't produce a usable recipe. Try again.",
   importer_failed: 'The recipe helper is unavailable right now. Try again in a minute.',

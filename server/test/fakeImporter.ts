@@ -92,6 +92,20 @@ export const fakeImporter: Importer = {
     if (request.includes('model-down')) throw new ImportError('model_failed', 'The AI model call failed');
     return { ...parse(imported), name: 'Generated Tacos', course: course === 'side' ? 'side' : 'main', sourceUrl: null, servings: profile.defaultServings ?? 3 };
   },
+  async draftRecipe(request, profile, course, { current, basedOn }) {
+    if (request.includes('not food')) throw new ImportError('no_recipe', 'No recipe was found');
+    const from = current ?? basedOn[0];
+    return {
+      name: from ? `${from.name} (${request})` : `Draft ${request}`,
+      sourceUrl: null,
+      servings: profile.defaultServings ?? 3,
+      instructions: 'Cook.',
+      prepSteps: [],
+      tips: [],
+      ingredientLines: [...(from?.ingredientLines ?? ['1 lb chicken']), `1 cup ${request}`].slice(-3),
+      ...(course && { course }),
+    };
+  },
   async planDishes(_profile, { mains, sides }) {
     return [
       ...Array.from({ length: mains }, (_, index) => ({ name: `Main ${index}`, course: 'main' as const })),

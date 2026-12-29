@@ -107,6 +107,86 @@ export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
   );
 }
 
+type Draft = {
+  id: number;
+  amendmentsLeft: number;
+  recipe: { name: string; servings: number | null; ingredientLines: string[]; instructions: string; prepSteps: string[]; tips: string[] };
+};
+
+function DraftRecipe({
+  draft,
+  onChange,
+  onSaved,
+  onDiscard,
+}: {
+  draft: Draft;
+  onChange: (draft: Draft) => void;
+  onSaved: (id: number) => void;
+  onDiscard: () => void;
+}) {
+  const [change, setChange] = useState('');
+  const [working, setWorking] = useState<'amend' | 'save' | null>(null);
+  const { recipe } = draft;
+  const act = (kind: 'amend' | 'save', work: () => Promise<void>) => {
+    if (working) return;
+    setWorking(kind);
+    void attempt(work).finally(() => setWorking(null));
+  };
+  return (
+    <>
+      <div aria-live="polite">
+        <h3>{recipe.name}</h3>
+        <p className="muted">Draft · Serves {recipe.servings}</p>
+        <ul>
+          {recipe.ingredientLines.map((line, index) => (
+            <li key={index}>{line}</li>
+          ))}
+        </ul>
+        {recipe.prepSteps.length > 0 && <p className="prose">{recipe.prepSteps.join('\n')}</p>}
+        <p className="prose">{recipe.instructions}</p>
+        {recipe.tips.length > 0 && <p className="prose muted">{recipe.tips.join('\n')}</p>}
+      </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!change.trim()) return;
+          act('amend', async () => {
+            onChange(await api<Draft>(`/recipes/drafts/${draft.id}/amend`, 'POST', { request: change.trim() }));
+            setChange('');
+          });
+        }}
+      >
+        <label>
+          What should change?
+          <input
+            id="draft-change"
+            maxLength={500}
+            value={change}
+            placeholder="less sugar, bake it instead"
+            disabled={working !== null || draft.amendmentsLeft === 0}
+            onChange={(event) => setChange(event.target.value)}
+          />
+        </label>
+        <button disabled={working !== null || !change.trim() || draft.amendmentsLeft === 0}>
+          {working === 'amend' ? 'Changing. About 10 seconds…' : 'Change it'}
+        </button>
+        {draft.amendmentsLeft <= 3 && <small>{draft.amendmentsLeft} changes left on this draft.</small>}
+      </form>
+      <button
+        className="primary wide"
+        disabled={working !== null}
+        onClick={() => act('save', async () => onSaved((await api<RecipeDetail>(`/recipes/drafts/${draft.id}/save`, 'POST')).id))}
+      >
+        {working === 'save' ? 'Saving…' : 'Save recipe'}
+      </button>
+      <small>Saving uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
+      <button className="quiet wide" disabled={working !== null} onClick={onDiscard}>
+        Start over
+      </button>
+    </>
+  );
+}
+
 function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const adding = useJob(addJob);
   const busy = adding.since !== null;
@@ -118,6 +198,8 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [wish, setWish] = useState('');
   const [wishCourse, setWishCourse] = useState<Course>('main');
   const [typedCourse, setTypedCourse] = useState<Course>('main');
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [drawing, draw] = useBusy();
 
   useEffect(() => addJob.watch(), []);
   useEffect(() => {
@@ -147,16 +229,17 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       },
     });
   const write = () =>
-    save(
-      '/recipes/generate',
-      { request: wish.trim(), course: wishCourse },
-      'Writing your recipe. This takes about 20 seconds.',
-      (failure) =>
-        failure instanceof ApiError && failure.code === 'no_recipe'
-          ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
-          : errorMessage(failure),
-      true,
-    );
+    draw(async () => {
+      try {
+        setDraft(await api<Draft>('/recipes/drafts', 'POST', { request: wish.trim(), course: wishCourse }));
+      } catch (failure) {
+        toast(
+          failure instanceof ApiError && failure.code === 'no_recipe'
+            ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
+            : errorMessage(failure),
+        );
+      }
+    });
   const upload = (label: string, accept: string, capture?: 'environment') => (
     <label>
       {label}
@@ -173,6 +256,23 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       />
     </label>
   );
+
+  if (draft) {
+    return (
+      <Modal title="New recipe" onClose={onClose}>
+        <DraftRecipe
+          draft={draft}
+          onChange={setDraft}
+          onSaved={(id) => {
+            recipesChanged();
+            onAdded();
+            open(id);
+          }}
+          onDiscard={() => setDraft(null)}
+        />
+      </Modal>
+    );
+  }
 
   return (
     <Modal title="Add recipe" onClose={onClose}>
@@ -211,7 +311,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
             placeholder="gluten-free weeknight chicken and rice for 3"
             onChange={(event) => setWish(event.target.value)}
           />
-          <small>Uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
+          <small>Name one of your recipes to start from it. You can ask for changes before you save.</small>
         </label>
         <div className="chips" role="group" aria-label="Main or side">
           {(['main', 'side'] as const).map((value) => (
@@ -220,7 +320,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
             </button>
           ))}
         </div>
-        <button disabled={busy}>Write recipe</button>
+        <button disabled={busy || drawing}>{drawing ? 'Writing. About 15 seconds…' : 'Write recipe'}</button>
       </form>
       <details>
         <summary>Type it in</summary>
