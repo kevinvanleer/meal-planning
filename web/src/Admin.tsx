@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from './api.ts';
 import { attempt, toast } from './toast.ts';
-import { Modal, Pending, useBusy, useLoad } from './ui.tsx';
+import { goTo, openPage, Page, Pending, useBusy, useLoad, useMounted, useReturn } from './ui.tsx';
 
 type Invite = { email: string; createdAt: string };
 
@@ -19,7 +19,7 @@ export function Admin({ ownHouseholdId }: { ownHouseholdId: number }) {
   const households = useLoad(() => api<{ households: HouseholdRow[] }>('/admin/households'), 'admin-households');
   const [email, setEmail] = useState('');
   const [busy, run] = useBusy();
-  const [resetting, setResetting] = useState<HouseholdRow | null>(null);
+  useReturn('settings/reset', households.data !== undefined);
 
   const change = (work: () => Promise<unknown>) =>
     run(async () => {
@@ -85,7 +85,7 @@ export function Admin({ ownHouseholdId }: { ownHouseholdId: number }) {
                 {household.importCapMonthly}
               </span>
               {household.id !== ownHouseholdId && (
-                <button className="quiet danger" aria-label={`Reset ${household.name}`} onClick={() => setResetting(household)}>
+                <button className="quiet danger" aria-label={`Reset ${household.name}`} id={`reset-${household.id}`} onClick={() => openPage(`settings/reset/${household.id}`, 'settings/reset', `#reset-${household.id}`)}>
                   Reset
                 </button>
               )}
@@ -93,28 +93,38 @@ export function Admin({ ownHouseholdId }: { ownHouseholdId: number }) {
           ))}
         </ul>
       </div>
-      {resetting && (
-        <ResetDialog
-          household={resetting}
-          onClose={() => setResetting(null)}
-          onReset={() => {
-            setResetting(null);
-            void run(async () => {
-              if (await attempt(() => api(`/admin/households/${resetting.id}`, 'DELETE'))) toast(`${resetting.name} was reset`);
-              await households.reload();
-              await invites.reload();
-            });
-          }}
-        />
-      )}
     </section>
   );
 }
 
-function ResetDialog({ household, onClose, onReset }: { household: HouseholdRow; onClose: () => void; onReset: () => void }) {
-  const [typed, setTyped] = useState('');
+export function ResetPage({ id, ownHouseholdId }: { id: number; ownHouseholdId: number }) {
+  const { data, error, reload } = useLoad(() => api<{ households: HouseholdRow[] }>('/admin/households'), 'admin-households');
+  const household = data?.households.find((row) => row.id === id && row.id !== ownHouseholdId);
   return (
-    <Modal title={`Reset ${household.name}`} onClose={onClose}>
+    <Page title={household ? `Reset ${household.name}` : 'Reset household'} back="settings">
+      {!data ? (
+        <Pending error={error} retry={reload} />
+      ) : household ? (
+        <ResetForm household={household} />
+      ) : (
+        <p className="muted">That household can't be reset. It may already be gone.</p>
+      )}
+    </Page>
+  );
+}
+
+function ResetForm({ household }: { household: HouseholdRow }) {
+  const [typed, setTyped] = useState('');
+  const [busy, run] = useBusy();
+  const mounted = useMounted();
+  const reset = () =>
+    run(async () => {
+      if (!(await attempt(() => api(`/admin/households/${household.id}`, 'DELETE')))) return;
+      toast(`${household.name} was reset`);
+      if (mounted.current) goTo('settings');
+    });
+  return (
+    <>
       <p>
         This permanently deletes the recipes, plans, grocery lists and members of <strong>{household.name}</strong> and sends its
         people back to setup. It cannot be undone.
@@ -122,17 +132,17 @@ function ResetDialog({ household, onClose, onReset }: { household: HouseholdRow;
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (typed.trim() === household.name.trim()) onReset();
+          if (typed.trim() === household.name.trim()) void reset();
         }}
       >
         <label>
           Type the household's name to confirm
           <input autoComplete="off" value={typed} onChange={(event) => setTyped(event.target.value)} />
         </label>
-        <button className="danger" disabled={typed.trim() !== household.name.trim()}>
+        <button className="danger" disabled={busy || typed.trim() !== household.name.trim()}>
           Reset this household
         </button>
       </form>
-    </Modal>
+    </>
   );
 }

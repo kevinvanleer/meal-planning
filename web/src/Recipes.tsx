@@ -2,19 +2,17 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
 import { label, MEAL_TYPES, METHODS, PROVIDES, shortDate, weekdayName } from './format.ts';
 import { HowOften } from './HowOften.tsx';
-import { addJob, importJob, onRecipesChanged, recipesChanged, suggestJob } from './jobs.ts';
-import type { Candidate, Job } from './jobs.ts';
+import { addJob, draftJob, draftNotes, draftWorkJob, editJob, importJob, onRecipesChanged, recipesChanged, suggestJob, wishes } from './jobs.ts';
+import type { Candidate, DraftContent, DraftResult, Job } from './jobs.ts';
 import { caloriesLabel, isPartialEstimate, servingFacts, usableNutrition } from './nutrition.ts';
 import { ProvidesTags, quickFacts, tagSummary } from './RecipePicker.tsx';
 import { loadTemplate } from './template.ts';
 import { attempt, toast } from './toast.ts';
 import type { Course, MealType, Recipe, RecipeDetail, Tag } from './types.ts';
-import { Chips, Modal, Pending, useBusy, useLoad, Waiting } from './ui.tsx';
+import { Chips, goTo, openPage, Page, Pending, useBusy, useLoad, useReturn, Waiting } from './ui.tsx';
 import { frequencyTag, pegsFor } from './weekly.ts';
 
-const open = (id: number) => {
-  window.location.hash = `recipes/${id}`;
-};
+const open = (id: number) => goTo(`recipes/${id}`);
 
 const GeneratedBadge = () => <span className="badge">Written by Cumin</span>;
 
@@ -51,10 +49,9 @@ export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
     recipe.course === 'main' ? frequencyTag(recipe.weekly, pegsFor(template ?? [], recipe.id), weekdayName) : null;
   const [query, setQuery] = useState('');
   const [course, setCourse] = useState<Course | 'all'>('all');
-  const [adding, setAdding] = useState(false);
-  const [suggesting, setSuggesting] = useState(false);
   const searching = useJob(suggestJob).since !== null;
   useEffect(() => onRecipesChanged(() => void reload()), [reload]);
+  useReturn('recipes', data !== undefined);
   const matches = data?.recipes.filter(
     (recipe) =>
       (course === 'all' || recipe.course === course) &&
@@ -65,10 +62,17 @@ export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
     <>
       <h1>Recipes</h1>
       <div className="stack two">
-        <button className="primary" onClick={() => setAdding(true)}>
+        <button className="primary" id="add-recipe" onClick={() => openPage('recipes/add', 'recipes', '#add-recipe')}>
           Add recipe
         </button>
-        <button onClick={() => setSuggesting(true)}>{searching ? 'Searching… tap to view' : 'Suggest recipes for us'}</button>
+        <button 
+          id="suggest"
+          onClick={() => {
+            const { result, error: failed } = suggestJob.get();
+            if (!result && !failed) void search();
+            openPage('recipes/suggestions', 'recipes', '#suggest');
+          }}
+        >{searching ? 'Searching… tap to view' : 'Suggest recipes for us'}</button>
       </div>
       <small>Each search for suggestions uses one of this month's imports.</small>
       <input type="search" aria-label="Search recipes" placeholder="Search recipes" value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -101,53 +105,154 @@ export function Recipes({ mealTypes }: { mealTypes: MealType[] }) {
           </li>
         ))}
       </ul>
-      {adding && <AddRecipe onClose={() => setAdding(false)} onAdded={() => void reload()} />}
-      {suggesting && <Suggestions onClose={() => setSuggesting(false)} />}
     </>
   );
 }
 
-type Draft = {
-  id: number;
-  note: string | null;
-  amendmentsLeft: number;
-  recipe: { name: string; servings: number | null; ingredientLines: string[]; instructions: string; prepSteps: string[]; tips: string[] };
-};
+type Draft = DraftContent;
+
+function useDraftRequest(origin: string, draftRoute: (id: number) => string) {
+  const job = draftJob(origin);
+  const state = useJob(job);
+  useEffect(() => job.watch(), [job]);
+  useEffect(() => {
+    if (state.result === null) return;
+    job.reset();
+    goTo(draftRoute(state.result));
+  }, [state.result]);
+  const write = (body: { request: string; course?: Course; fromRecipeId?: number }) =>
+    job.run(
+      async (alive) => {
+        const draft = await api<Draft>('/recipes/drafts', 'POST', body);
+        if (alive()) {
+          draftNotes.set(draft.id, { version: draft.version, note: draft.note, asked: body.request });
+          wishes.set(origin, body.request);
+        }
+        return draft.id;
+      },
+      {
+        describe: (failure) =>
+          failure instanceof ApiError && failure.code === 'no_recipe'
+            ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
+            : errorMessage(failure),
+        settled: ({ error }, watched) => {
+          if (error) toast(error);
+          else if (!watched) toast('Your draft is ready. Go back to see it.');
+        },
+      },
+    );
+  return { writing: state.since !== null, write };
+}
+
+export function DraftPage({ id, replaceId }: { id: number; replaceId?: number }) {
+  const origin = replaceId === undefined ? 'recipes/add' : `recipes/${replaceId}/change`;
+  const job = draftWorkJob(id);
+  const { since, note: working, result } = useJob(job);
+  const { data, error, reload } = useLoad(async () => {
+    try {
+      return await api<Draft>(`/recipes/drafts/${id}`);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 404) return null;
+      throw failure;
+    }
+  }, `draft:${id}`);
+  const { data: target } = useLoad(
+    async () => (replaceId === undefined ? null : await api<RecipeDetail>(`/recipes/${replaceId}`)),
+    `target:${replaceId}`,
+  );
+  const [amended, setAmended] = useState<Draft>();
+  const memo = draftNotes.get(id);
+  const draft = amended ?? (data && { ...data, note: memo?.version === data.version ? memo.note : null });
+  const title = replaceId === undefined ? 'New recipe' : 'Change recipe';
+
+  useEffect(() => job.watch(), [job]);
+  useEffect(() => {
+    if (!result) return;
+    job.reset();
+    if ('saved' in result) return open(result.saved);
+    if ('draft' in result) return setAmended(result.draft);
+    setAmended(undefined);
+    void reload();
+  }, [result]);
+
+  const run = (kind: 'amend' | 'save', work: (alive: () => boolean) => Promise<DraftResult>) =>
+    void job.run(work, {
+      note: kind,
+      describe: errorMessage,
+      settled: ({ error: failure, result: done }, watched) => {
+        if (failure) return toast(failure);
+        if (done && 'changed' in done) toast(done.changed);
+        if (watched) return;
+        job.reset();
+        if (done && 'saved' in done) toast('Your recipe is saved');
+      },
+    });
+  const amend = (request: string, override = false) =>
+    run('amend', async (alive) => {
+      const next = await api<Draft>(`/recipes/drafts/${id}/amend`, 'POST', { request, override });
+      if (alive()) draftNotes.set(id, { version: next.version, note: next.note, asked: request });
+      return { draft: next };
+    });
+  const save = (version: string, replaceRecipeId?: number) =>
+    run('save', async () => {
+      try {
+        const saved = (await api<RecipeDetail>(`/recipes/drafts/${id}/save`, 'POST', { version, replaceRecipeId })).id;
+        draftNotes.delete(id);
+        wishes.delete(origin);
+        recipesChanged();
+        return { saved };
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.code === 'draft_changed') return { changed: errorMessage(failure) };
+        throw failure;
+      }
+    });
+
+  return (
+    <Page title={title} back={origin}>
+      {data === null ? (
+        <p className="muted">
+          This draft is gone. It may already be saved. <a href="#recipes">See your recipes</a>.
+        </p>
+      ) : !draft ? (
+        <Pending error={error} retry={reload} />
+      ) : (
+        <DraftRecipe
+          draft={draft}
+          asked={memo?.asked ?? ''}
+          working={since === null ? null : (working as 'amend' | 'save')}
+          replace={target ? { id: target.id, name: target.name } : undefined}
+          changing={replaceId !== undefined}
+          onAmend={amend}
+          onSave={(replaceRecipeId) => save(draft.version, replaceRecipeId)}
+          onDiscard={() => goTo(origin)}
+        />
+      )}
+    </Page>
+  );
+}
 
 function DraftRecipe({
   draft,
   asked,
-  replaceId,
-  onChange,
-  onSaved,
+  working,
+  replace,
+  changing,
+  onAmend,
+  onSave,
   onDiscard,
 }: {
   draft: Draft;
   asked: string;
-  replaceId?: number;
-  onChange: (draft: Draft) => void;
-  onSaved: (id: number) => void;
+  working: 'amend' | 'save' | null;
+  replace?: { id: number; name: string };
+  changing: boolean;
+  onAmend: (request: string, override?: boolean) => void;
+  onSave: (replaceRecipeId?: number) => void;
   onDiscard: () => void;
 }) {
   const [change, setChange] = useState('');
-  const [lastAsked, setLastAsked] = useState(asked);
-  const [working, setWorking] = useState<'amend' | 'save' | null>(null);
+  useEffect(() => setChange(''), [draft.version]);
   const { recipe } = draft;
-  const amend = (request: string, override = false) =>
-    act('amend', async () => {
-      onChange(await api<Draft>(`/recipes/drafts/${draft.id}/amend`, 'POST', { request, override }));
-      setLastAsked(request);
-      setChange('');
-    });
-  const save = (replaceRecipeId?: number) =>
-    act('save', async () =>
-      onSaved((await api<RecipeDetail>(`/recipes/drafts/${draft.id}/save`, 'POST', { replaceRecipeId })).id),
-    );
-  const act = (kind: 'amend' | 'save', work: () => Promise<void>) => {
-    if (working) return;
-    setWorking(kind);
-    void attempt(work).finally(() => setWorking(null));
-  };
   return (
     <>
       <div aria-live="polite">
@@ -164,7 +269,7 @@ function DraftRecipe({
         {draft.note && (
           <div className="notice">
             <p>{draft.note}</p>
-            <button type="button" disabled={working !== null || draft.amendmentsLeft === 0} onClick={() => amend(lastAsked, true)}>
+            <button type="button" disabled={working !== null || draft.amendmentsLeft === 0} onClick={() => onAmend(asked, true)}>
               Do it anyway
             </button>
           </div>
@@ -173,7 +278,7 @@ function DraftRecipe({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (change.trim()) amend(change.trim());
+          if (change.trim()) onAmend(change.trim());
         }}
       >
         <label>
@@ -192,13 +297,13 @@ function DraftRecipe({
         </button>
         {draft.amendmentsLeft <= 3 && <small>{draft.amendmentsLeft} changes left on this draft.</small>}
       </form>
-      {replaceId !== undefined && (
-        <button className="primary wide" disabled={working !== null} onClick={() => save(replaceId)}>
-          {working === 'save' ? 'Saving…' : 'Replace this recipe'}
+      {replace && (
+        <button className="primary wide" disabled={working !== null} onClick={() => onSave(replace.id)}>
+          {working === 'save' ? 'Saving…' : `Replace ${replace.name}`}
         </button>
       )}
-      <button className={replaceId === undefined ? 'primary wide' : 'wide'} disabled={working !== null} onClick={() => save()}>
-        {replaceId === undefined ? (working === 'save' ? 'Saving…' : 'Save recipe') : 'Save as a new recipe'}
+      <button className={changing ? 'wide' : 'primary wide'} disabled={working !== null} onClick={() => onSave()}>
+        {changing ? 'Save as a new recipe' : working === 'save' ? 'Saving…' : 'Save recipe'}
       </button>
       <small>Saving uses one of this month's imports. Recipes Cumin writes are shared with other families; you can turn that off on the recipe.</small>
       <button className="quiet wide" disabled={working !== null} onClick={onDiscard}>
@@ -208,7 +313,7 @@ function DraftRecipe({
   );
 }
 
-function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+export function AddRecipe() {
   const adding = useJob(addJob);
   const busy = adding.since !== null;
   const [url, setUrl] = useState('');
@@ -216,11 +321,10 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
   const [servings, setServings] = useState(3);
   const [lines, setLines] = useState('');
   const [instructions, setInstructions] = useState('');
-  const [wish, setWish] = useState('');
+  const [wish, setWish] = useState(() => wishes.get('recipes/add') ?? '');
   const [wishCourse, setWishCourse] = useState<Course>('main');
   const [typedCourse, setTypedCourse] = useState<Course>('main');
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [drawing, draw] = useBusy();
+  const { writing, write } = useDraftRequest('recipes/add', (id) => `recipes/draft/${id}`);
 
   useEffect(() => addJob.watch(), []);
   useEffect(() => {
@@ -249,18 +353,6 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
         }
       },
     });
-  const write = () =>
-    draw(async () => {
-      try {
-        setDraft(await api<Draft>('/recipes/drafts', 'POST', { request: wish.trim(), course: wishCourse }));
-      } catch (failure) {
-        toast(
-          failure instanceof ApiError && failure.code === 'no_recipe'
-            ? 'Cumin can only write food recipes. Describe a dish or some ingredients.'
-            : errorMessage(failure),
-        );
-      }
-    });
   const upload = (label: string, accept: string, capture?: 'environment') => (
     <label>
       {label}
@@ -278,26 +370,8 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
     </label>
   );
 
-  if (draft) {
-    return (
-      <Modal title="New recipe" onClose={onClose}>
-        <DraftRecipe
-          draft={draft}
-          asked={wish.trim()}
-          onChange={setDraft}
-          onSaved={(id) => {
-            recipesChanged();
-            onAdded();
-            open(id);
-          }}
-          onDiscard={() => setDraft(null)}
-        />
-      </Modal>
-    );
-  }
-
   return (
-    <Modal title="Add recipe" onClose={onClose}>
+    <Page title="Add recipe" back="recipes">
       <div aria-live="polite">
         {adding.since !== null && <Waiting since={adding.since}>{adding.note}</Waiting>}
         {adding.error && <p className="notice error">{adding.error}</p>}
@@ -321,7 +395,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (wish.trim()) void write();
+          if (wish.trim()) void write({ request: wish.trim(), course: wishCourse });
         }}
       >
         <label>
@@ -342,7 +416,7 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
             </button>
           ))}
         </div>
-        <button disabled={busy || drawing}>{drawing ? 'Writing. About 15 seconds…' : 'Write recipe'}</button>
+        <button disabled={busy || writing}>{writing ? 'Writing. About 15 seconds…' : 'Write recipe'}</button>
       </form>
       <details>
         <summary>Type it in</summary>
@@ -381,14 +455,14 @@ function AddRecipe({ onClose, onAdded }: { onClose: () => void; onAdded: () => v
           </button>
         </form>
       </details>
-      <SharedRecipes onAdded={onAdded} />
-    </Modal>
+      <SharedRecipes />
+    </Page>
   );
 }
 
 type SharedRecipe = Recipe & { households: number };
 
-function SharedRecipes({ onAdded }: { onAdded: () => void }) {
+function SharedRecipes() {
   const { data, error, reload } = useLoad(() => api<{ recipes: SharedRecipe[] }>('/recipes/shared'), 'shared');
   const [gone, setGone] = useState<number[]>([]);
   const [busy, run] = useBusy();
@@ -399,7 +473,7 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
       try {
         await api(`/recipes/shared/${recipe.id}/add`, 'POST');
         toast(`Added ${recipe.name}`);
-        onAdded();
+        recipesChanged();
       } catch (failure) {
         const status = failure instanceof ApiError ? failure.status : 0;
         if (status !== 409 && status !== 404) return toast(errorMessage(failure));
@@ -446,18 +520,13 @@ function SharedRecipes({ onAdded }: { onAdded: () => void }) {
   );
 }
 
-function Suggestions({ onClose }: { onClose: () => void }) {
+export function Suggestions() {
   const { since, result, error } = useJob(suggestJob);
 
-  useEffect(() => {
-    const stop = suggestJob.watch();
-    const state = suggestJob.get();
-    if (!state.result && !state.error) void search();
-    return stop;
-  }, []);
+  useEffect(() => suggestJob.watch(), []);
 
   return (
-    <Modal title="Suggestions" onClose={onClose}>
+    <Page title="Suggestions" back="recipes">
       <div aria-live="polite">
         {since !== null && <Waiting since={since}>Looking for recipes. This can take up to a minute or two.</Waiting>}
         {error && <p className="notice error">{error}</p>}
@@ -479,15 +548,15 @@ function Suggestions({ onClose }: { onClose: () => void }) {
           </section>
         );
       })}
-      {since === null && (result || error) && (
+      {since === null && (
         <>
           <button className="wide" onClick={() => void search()}>
-            {result ? 'Search again' : 'Retry'}
+            {result ? 'Search again' : error ? 'Retry' : 'Search'}
           </button>
           <small>Uses one of this month's imports.</small>
         </>
       )}
-    </Modal>
+    </Page>
   );
 }
 
@@ -525,22 +594,33 @@ function Suggestion({ candidate }: { candidate: Candidate }) {
   );
 }
 
-function EditRecipe({ recipe, onClose, onSaved }: { recipe: RecipeDetail; onClose: () => void; onSaved: () => void }) {
+export function EditPage({ id }: { id: number }) {
+  const { data, error, reload } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
+  useEffect(() => onRecipesChanged(() => void reload()), [reload]);
+  return (
+    <Page title="Edit recipe" back={`recipes/${id}`}>
+      {data ? <EditRecipe key={JSON.stringify(data)} recipe={data} /> : <Pending error={error} retry={reload} />}
+    </Page>
+  );
+}
+
+function EditRecipe({ recipe }: { recipe: RecipeDetail }) {
+  const job = editJob(recipe.id);
+  const busy = useJob(job).since !== null;
+  useEffect(() => job.watch(), [job]);
   const [name, setName] = useState(recipe.name);
   const [servings, setServings] = useState(recipe.servings);
   const [lines, setLines] = useState(recipe.ingredients.map((ingredient) => ingredient.original).join('\n'));
   const [instructions, setInstructions] = useState(recipe.instructions);
   const [method, setMethod] = useState(recipe.tags.find((tag) => tag.kind === 'method')?.value ?? '');
-  const [busy, run] = useBusy();
   return (
-    <Modal title="Edit recipe" onClose={onClose}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
           const ingredientLines = lines.split('\n').map((line) => line.trim()).filter(Boolean);
-          void run(async () => {
-            const saved = await attempt(() =>
-              api(`/recipes/${recipe.id}`, 'PUT', {
+          void job.run(
+            async () => {
+              await api(`/recipes/${recipe.id}`, 'PUT', {
                 name: name.trim(),
                 servings,
                 instructions,
@@ -548,13 +628,20 @@ function EditRecipe({ recipe, onClose, onSaved }: { recipe: RecipeDetail; onClos
                 prepSteps: recipe.prepSteps,
                 tips: recipe.tips,
                 ...(method && { method }),
-              }),
-            );
-            if (!saved) return;
-            recipesChanged();
-            onSaved();
-            onClose();
-          });
+              });
+              recipesChanged();
+              return true;
+            },
+            {
+              describe: errorMessage,
+              settled: ({ error }, watched) => {
+                job.reset();
+                if (error) toast(error);
+                else if (watched) open(recipe.id);
+                else toast('Your changes are saved');
+              },
+            },
+          );
         }}
       >
         <label>
@@ -603,69 +690,47 @@ function EditRecipe({ recipe, onClose, onSaved }: { recipe: RecipeDetail; onClos
           {busy ? 'Saving. This can take a minute…' : 'Save changes'}
         </button>
       </form>
-    </Modal>
   );
 }
 
-function Variation({ recipe, onClose, onReplaced }: { recipe: RecipeDetail; onClose: () => void; onReplaced: () => void }) {
-  const [wish, setWish] = useState('');
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [busy, run] = useBusy();
+export function ChangePage({ id }: { id: number }) {
+  const origin = `recipes/${id}/change`;
+  const [wish, setWish] = useState(() => wishes.get(origin) ?? '');
+  const { writing, write } = useDraftRequest(origin, (draftId) => `${origin}/${draftId}`);
+  const { data: recipe } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
   return (
-    <Modal title={`Change ${recipe.name}`} onClose={onClose}>
-      {draft ? (
-        <DraftRecipe
-          draft={draft}
-          asked={wish.trim()}
-          replaceId={recipe.id}
-          onChange={setDraft}
-          onSaved={(id) => {
-            recipesChanged();
-            onClose();
-            if (id === recipe.id) onReplaced();
-            else open(id);
-          }}
-          onDiscard={() => setDraft(null)}
-        />
-      ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!wish.trim()) return;
-            void run(async () => {
-              await attempt(async () =>
-                setDraft(await api<Draft>('/recipes/drafts', 'POST', { request: wish.trim(), fromRecipeId: recipe.id })),
-              );
-            });
-          }}
-        >
-          <label>
-            What should be different?
-            <input
-              id="variation-wish"
-              required
-              maxLength={500}
-              value={wish}
-              placeholder="use chicken breast instead"
-              disabled={busy}
-              onChange={(event) => setWish(event.target.value)}
-            />
-            <small>You get a draft to adjust. Then replace this recipe or save it as a new one.</small>
-          </label>
-          <button className="primary" disabled={busy || !wish.trim()}>
-            {busy ? 'Writing. About 15 seconds…' : 'Show me'}
-          </button>
-        </form>
-      )}
-    </Modal>
+    <Page title={recipe ? `Change ${recipe.name}` : 'Change recipe'} back={`recipes/${id}`}>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (wish.trim()) void write({ request: wish.trim(), fromRecipeId: id });
+        }}
+      >
+        <label>
+          What should be different?
+          <input
+            id="variation-wish"
+            required
+            maxLength={500}
+            value={wish}
+            placeholder="use chicken breast instead"
+            disabled={writing}
+            onChange={(event) => setWish(event.target.value)}
+          />
+          <small>You get a draft to adjust. Then replace this recipe or save it as a new one.</small>
+        </label>
+        <button className="primary" disabled={writing || !wish.trim()}>
+          {writing ? 'Writing. About 15 seconds…' : 'Show me'}
+        </button>
+      </form>
+    </Page>
   );
 }
 
 export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[] }) {
-  const [varying, setVarying] = useState(false);
-  const [editing, setEditing] = useState(false);
   const { data: recipe, error, reload } = useLoad(() => api<RecipeDetail>(`/recipes/${id}`), String(id));
   const [busy, run] = useBusy();
+  useReturn(`recipes/${id}`, recipe !== undefined);
   const patch = (body: object) =>
     run(async () => {
       await attempt(() => api(`/recipes/${id}`, 'PATCH', body));
@@ -849,14 +914,12 @@ export function RecipeView({ id, mealTypes }: { id: number; mealTypes: MealType[
           </ul>
         </section>
       )}
-      <button className="wide" onClick={() => setEditing(true)}>
+      <button className="wide" id="edit-recipe" onClick={() => openPage(`recipes/${id}/edit`, `recipes/${id}`, '#edit-recipe')}>
         Edit recipe
       </button>
-      <button className="wide" onClick={() => setVarying(true)}>
+      <button className="wide" id="change-recipe" onClick={() => openPage(`recipes/${id}/change`, `recipes/${id}`, '#change-recipe')}>
         Change with Cumin
       </button>
-      {editing && <EditRecipe recipe={recipe} onClose={() => setEditing(false)} onSaved={() => void reload()} />}
-      {varying && <Variation recipe={recipe} onClose={() => setVarying(false)} onReplaced={() => void reload()} />}
       <button
         className="danger wide"
         disabled={busy}

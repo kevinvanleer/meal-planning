@@ -112,6 +112,7 @@ const MESSAGES: Record<string, string> = {
   body_too_large: 'That is too much text to save.',
   own_household: "You can't reset your own household.",
   week_out_of_range: 'Cumin can only plan from this week up to eight weeks ahead.',
+  draft_changed: 'This draft changed. Check it, then save again.',
   nothing_to_buy: 'Everything on the list is already checked off.',
   already_invited: 'That address already has an invite.',
   already_member: 'That person already uses Cumin.',

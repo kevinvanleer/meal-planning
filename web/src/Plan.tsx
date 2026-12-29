@@ -1,22 +1,26 @@
 import { useEffect, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import { api, ApiError } from './api.ts';
-import { addDays, isAutoPlanned, label, MEAL_TYPES, mondayOf, needs, OFF_REASONS, plannedWeeks, shortDate, today, weekday } from './format.ts';
+import { addDays, isAutoPlanned, label, MEAL_TYPES, mondayOf, needs, plannedWeeks, shortDate, today, weekday } from './format.ts';
 import { caloriesLabel, dailyAverage, dayTotal, totalFacts } from './nutrition.ts';
 import type { Total } from './nutrition.ts';
-import { forget, planAhead, share, sharedSince } from './jobs.ts';
-import { RecipePicker, tagSummary } from './RecipePicker.tsx';
+import { forget, onPlanChanged, planAhead, share, sharedSince } from './jobs.ts';
+import { tagSummary } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
 import type { Day, Household, Meal, MealType, Provides, Recipe, UseUpOption, Week } from './types.ts';
-import { Modal, Pending, PlanningWeek, useBusy, useLoad, Waiting, WeekNav } from './ui.tsx';
+import { openPage, Pending, PlanningWeek, useBusy, useLoad, useReturn, Waiting, WeekNav } from './ui.tsx';
 
 type Change = (work: () => Promise<unknown>) => Promise<void>;
-type Slot = { date: string; mealType: MealType };
+export type Slot = { date: string; mealType: MealType };
 
 const MAX_SIDES = 4;
 const MAX_WEEKS_AHEAD = 8;
 
-const mealPath = ({ date, mealType }: Slot, action = '') => `/meals/${date}${action}?mealType=${mealType}`;
+function openSlot({ date, mealType }: Slot, action: string): void {
+  openPage(`plan/${date}/${mealType}/${action}`, 'plan', `#day-${date} .add-side`, `#day-${date}`);
+}
+
+export const mealPath = ({ date, mealType }: Slot, action = '') => `/meals/${date}${action}?mealType=${mealType}`;
 
 export function Plan({
   monday,
@@ -40,9 +44,8 @@ export function Plan({
     if (currentShown) void planAhead(plannedWeeks().slice(1), (next) => api<Week>(`/weeks/${next}`));
   }, [currentShown]);
   const [moving, setMoving] = useState<Slot | null>(null);
-  const [picking, setPicking] = useState<Slot | null>(null);
-  const [offFor, setOffFor] = useState<Slot | null>(null);
-  const [siding, setSiding] = useState<(Slot & { exclude: number[]; prefer?: Provides }) | null>(null);
+  useEffect(() => onPlanChanged(() => void reload()), [reload]);
+  useReturn('plan', week !== undefined);
 
   const planned = week?.days.flatMap((day) => day.meals) ?? [];
   const labelled = new Set([...household.mealTypes, ...planned.map((meal) => meal.mealType)]).size > 1;
@@ -139,9 +142,6 @@ export function Plan({
                     change={change}
                     onMove={() => setMoving({ date, mealType })}
                     onSwap={swap}
-                    onPick={() => setPicking({ date, mealType })}
-                    onOff={() => setOffFor({ date, mealType })}
-                    onAddSide={(exclude, prefer) => setSiding({ date, mealType, exclude, prefer })}
                   />
                 ))}
               </DayCard>
@@ -175,41 +175,6 @@ export function Plan({
           )}
         </>
       )}
-      {picking && (
-        <RecipePicker
-          title={`Recipe for ${slotName(picking)}`}
-          mealType={picking.mealType}
-          onClose={() => setPicking(null)}
-          onPick={(recipe: Recipe) => {
-            setPicking(null);
-            void change(() => api(mealPath(picking), 'PUT', { recipeId: recipe.id }));
-          }}
-        />
-      )}
-      {siding && (
-        <RecipePicker
-          title={`Side for ${slotName(siding)}`}
-          mealType={siding.mealType}
-          course="side"
-          exclude={siding.exclude}
-          prefer={siding.prefer}
-          onClose={() => setSiding(null)}
-          onPick={(recipe: Recipe) => {
-            setSiding(null);
-            void change(() => api(mealPath(siding, '/sides'), 'POST', { recipeId: recipe.id }));
-          }}
-        />
-      )}
-      {offFor && (
-        <OffDialog
-          date={offFor.date}
-          onClose={() => setOffFor(null)}
-          onChoose={(offReason) => {
-            setOffFor(null);
-            void change(() => api(mealPath(offFor), 'PUT', { offReason }));
-          }}
-        />
-      )}
     </>
   );
 }
@@ -241,7 +206,7 @@ function DayCard({
 }) {
   if (!labelled) return children;
   return (
-    <li className={dayClass(date)}>
+    <li id={`day-${date}`} className={dayClass(date)}>
       <DayHeading date={date} />
       <PerPerson total={total} />
       {children}
@@ -259,9 +224,6 @@ function MealCard({
   change,
   onMove,
   onSwap,
-  onPick,
-  onOff,
-  onAddSide,
 }: {
   slot: Slot;
   meal: Meal | null;
@@ -272,12 +234,12 @@ function MealCard({
   change: Change;
   onMove: () => void;
   onSwap: (from: Slot, to: Slot) => void;
-  onPick: () => void;
-  onOff: () => void;
-  onAddSide: (exclude: number[], prefer?: Provides) => void;
 }) {
   const [over, setOver] = useState(false);
   const { date, mealType } = slot;
+  const onPick = () => openSlot(slot, 'choose');
+  const onOff = () => openSlot(slot, 'off');
+  const onAddSide = (prefer?: Provides) => openSlot(slot, prefer ? `side/${prefer}` : 'side');
   const recipe = meal?.recipe;
   const put = (body: object) => void change(() => api(mealPath(slot), 'PUT', body));
   const drop = (event: DragEvent) => {
@@ -287,11 +249,11 @@ function MealCard({
     if (from) onSwap({ date: from, mealType: event.dataTransfer.getData('text/cumin-meal') as MealType }, slot);
   };
   const Card = labelled ? 'section' : 'li';
-  const sideIds = meal?.sides.map((side) => side.id) ?? [];
-  const roomForSide = sideIds.length < MAX_SIDES;
+  const roomForSide = (meal?.sides.length ?? 0) < MAX_SIDES;
 
   return (
     <Card
+      id={labelled ? undefined : `day-${date}`}
       className={`${labelled ? 'meal' : dayClass(date)}${over ? ' over' : ''}${meal?.status === 'made' ? ' done' : ''}`}
       draggable={Boolean(meal)}
       onDragStart={(event) => {
@@ -348,13 +310,13 @@ function MealCard({
           {!moving && (
             <div className="row">
               {roomForSide && (
-                <button className="quiet add-side" disabled={busy} onClick={() => onAddSide(sideIds)}>
+                <button className="quiet add-side" disabled={busy} onClick={() => onAddSide()}>
                   Add side
                 </button>
               )}
               {meal.missing.length > 0 &&
                 (roomForSide ? (
-                  <button className="link needs" disabled={busy} onClick={() => onAddSide(sideIds, meal.missing[0])}>
+                  <button className="link needs" disabled={busy} onClick={() => onAddSide(meal.missing[0])}>
                     {needs(meal.missing)}
                   </button>
                 ) : (
@@ -454,33 +416,6 @@ function More({
         )}
       </div>
     </details>
-  );
-}
-
-function OffDialog({ date, onChoose, onClose }: { date: string; onChoose: (reason: string) => void; onClose: () => void }) {
-  const [reason, setReason] = useState('');
-  return (
-    <Modal title={`Not cooking ${weekday(date)}`} onClose={onClose}>
-      <div className="chips">
-        {OFF_REASONS.map((option) => (
-          <button key={option} className="chip" onClick={() => onChoose(option)}>
-            {option}
-          </button>
-        ))}
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (reason.trim()) onChoose(reason.trim());
-        }}
-      >
-        <label>
-          Another reason
-          <input value={reason} maxLength={200} required onChange={(event) => setReason(event.target.value)} />
-        </label>
-        <button className="primary">Save</button>
-      </form>
-    </Modal>
   );
 }
 

@@ -543,29 +543,8 @@ progress {
   min-width: 0;
 }
 
-.page {
-  position: fixed;
-  inset: 0;
-  z-index: 10;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--bg);
-}
-
-.page > div {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: calc(var(--space-2) + env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right))
-    calc(var(--space-4) + env(safe-area-inset-bottom)) max(var(--space-3), env(safe-area-inset-left));
-}
-
-.page h1 {
-  margin-top: 0;
+.sub-page h1 {
   outline: none;
-}
-
-body:has(.page) {
-  overflow: hidden;
 }
 
 .spinner {
@@ -745,9 +724,9 @@ a.dish {
   min-height: 44px;
 }
 
-.page > div > form,
-.page > div > label,
-.page > div > details {
+.sub-page > form,
+.sub-page > label,
+.sub-page > details {
   margin-top: var(--space-4);
 }
 

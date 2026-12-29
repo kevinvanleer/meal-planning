@@ -90,75 +90,60 @@ export function useBusy() {
 
 export const Spinner = () => <span className="spinner" aria-hidden="true" />;
 
-function isolate(element: HTMLElement): () => void {
-  const hidden: HTMLElement[] = [];
-  for (let node = element; node !== document.body && node.parentElement; node = node.parentElement) {
-    for (const other of node.parentElement.children) {
-      if (other !== node && other instanceof HTMLElement && !other.inert && other.getAttribute('role') !== 'status') {
-        other.inert = true;
-        hidden.push(other);
-      }
-    }
-  }
-  return () => hidden.forEach((other) => (other.inert = false));
+export function goTo(route: string): void {
+  window.location.hash = route;
 }
 
-let openPages = 0;
-let dropEntry: ReturnType<typeof setTimeout> | undefined;
-
-window.addEventListener('popstate', (event) => {
-  if (event.state?.page && openPages === 0) history.back();
-});
-
-function holdEntry(): () => void {
-  clearTimeout(dropEntry);
-  openPages += 1;
-  return () => {
-    openPages -= 1;
-    dropEntry = setTimeout(() => {
-      if (openPages === 0 && history.state?.page) history.back();
-    });
-  };
-}
-
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  const heading = useRef<HTMLHeadingElement>(null);
-  const page = useRef<HTMLElement>(null);
-  useEffect(holdEntry, []);
+export function useMounted() {
+  const mounted = useRef(false);
   useEffect(() => {
-    const opener = document.activeElement;
-    const reveal = isolate(page.current!);
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') history.back();
-    };
-    window.addEventListener('keydown', escape);
+    mounted.current = true;
     return () => {
-      window.removeEventListener('keydown', escape);
-      reveal();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      mounted.current = false;
     };
   }, []);
+  return mounted;
+}
+
+let returnPoint: { from: string; y: number; focus: string[] } | null = null;
+
+export function openPage(route: string, from: string, ...focus: string[]): void {
+  returnPoint = { from, y: window.scrollY, focus };
+  goTo(route);
+}
+
+export function forgetReturn(tab: string): void {
+  if (returnPoint && returnPoint.from.split('/')[0] !== tab) returnPoint = null;
+}
+
+export function useReturn(from: string, ready: boolean): void {
   useEffect(() => {
-    if (!history.state?.page) history.pushState({ page: title }, '');
-    const back = () => close.current();
-    window.addEventListener('popstate', back);
-    heading.current?.focus();
-    return () => window.removeEventListener('popstate', back);
-  }, [title]);
+    if (!ready || returnPoint?.from !== from) return;
+    const { y, focus } = returnPoint;
+    returnPoint = null;
+    window.scrollTo(0, y);
+    const target =
+      focus.map((selector) => document.querySelector<HTMLElement>(selector)).find(Boolean) ??
+      document.querySelector<HTMLElement>('h1');
+    if (!target) return;
+    if (!target.matches('a, button, input, select')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }, [from, ready]);
+}
+
+export function Page({ title, back, children }: { title: string; back: string; children: ReactNode }) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus({ preventScroll: true }), []);
   return (
-    <section ref={page} className="page" aria-label={title}>
-      <div>
-        <button type="button" className="link back" onClick={() => history.back()}>
-          ‹ Back
-        </button>
-        <h1 ref={heading} tabIndex={-1}>
-          {title}
-        </h1>
-        {children}
-      </div>
-    </section>
+    <div className="sub-page">
+      <a className="back" href={`#${back}`}>
+        ‹ Back
+      </a>
+      <h1 ref={heading} tabIndex={-1}>
+        {title}
+      </h1>
+      {children}
+    </div>
   );
 }
 

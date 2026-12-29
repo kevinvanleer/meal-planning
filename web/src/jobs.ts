@@ -71,6 +71,65 @@ export function importJob(url: string): Job<number> {
   return job;
 }
 
+const draftJobs = new Map<string, Job<number>>();
+
+export function draftJob(origin: string): Job<number> {
+  const job = draftJobs.get(origin) ?? createJob<number>();
+  draftJobs.set(origin, job);
+  return job;
+}
+
+export type DraftContent = {
+  id: number;
+  version: string;
+  note: string | null;
+  amendmentsLeft: number;
+  recipe: { name: string; servings: number | null; ingredientLines: string[]; instructions: string; prepSteps: string[]; tips: string[] };
+};
+
+export type DraftResult = { draft: DraftContent } | { saved: number } | { changed: string };
+
+const draftWork = new Map<number, Job<DraftResult>>();
+
+export function draftWorkJob(draftId: number): Job<DraftResult> {
+  const job = draftWork.get(draftId) ?? createJob<DraftResult>();
+  draftWork.set(draftId, job);
+  return job;
+}
+
+const editWrites = new Map<number, Job<true>>();
+
+export function editJob(recipeId: number): Job<true> {
+  const job = editWrites.get(recipeId) ?? createJob<true>();
+  editWrites.set(recipeId, job);
+  return job;
+}
+
+const slotWrites = new Map<string, Job<true>>();
+
+export function slotJob(key: string): Job<true> {
+  const job = slotWrites.get(key) ?? createJob<true>();
+  slotWrites.set(key, job);
+  return job;
+}
+
+const planListeners = new Set<() => void>();
+
+export function onPlanChanged(listener: () => void) {
+  planListeners.add(listener);
+  return () => void planListeners.delete(listener);
+}
+
+export function planChanged(): void {
+  for (const key of shared.keys()) {
+    if (key.startsWith('week:')) shared.delete(key);
+  }
+  for (const listener of planListeners) listener();
+}
+
+export const draftNotes = new Map<number, { version: string; note: string | null; asked: string }>();
+export const wishes = new Map<string, string>();
+
 const recipeListeners = new Set<() => void>();
 
 export function onRecipesChanged(listener: () => void) {
@@ -123,4 +182,14 @@ export function resetJobs(): void {
   buildJob.reset();
   for (const job of importJobs.values()) job.reset();
   importJobs.clear();
+  for (const job of draftJobs.values()) job.reset();
+  draftJobs.clear();
+  draftNotes.clear();
+  for (const job of draftWork.values()) job.reset();
+  draftWork.clear();
+  for (const job of slotWrites.values()) job.reset();
+  slotWrites.clear();
+  for (const job of editWrites.values()) job.reset();
+  editWrites.clear();
+  wishes.clear();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
 import { api, ApiError, errorMessage } from './api.ts';
 import { authEnabled, signIn, signOutUser, watchSignIn } from './auth.ts';
 import { mondayOf, today } from './format.ts';
@@ -6,12 +6,16 @@ import { Grocery } from './Grocery.tsx';
 import { Install } from './Install.tsx';
 import { Onboarding } from './Onboarding.tsx';
 import { Plan } from './Plan.tsx';
-import { RecipeView, Recipes } from './Recipes.tsx';
-import { Settings } from './Settings.tsx';
+import { SlotPage } from './SlotPage.tsx';
+import { AddRecipe, ChangePage, DraftPage, EditPage, RecipeView, Recipes, Suggestions } from './Recipes.tsx';
+import { ResetPage } from './Admin.tsx';
+import { parseRoute } from './routes.ts';
+import type { Route } from './routes.ts';
+import { Settings, TemplatePick } from './Settings.tsx';
 import { clearOfflineData, flushQueue } from './sync.ts';
 import { attempt } from './toast.ts';
-import type { Account } from './types.ts';
-import { Pending, Toasts } from './ui.tsx';
+import type { Account, Household } from './types.ts';
+import { forgetReturn, Pending, Toasts } from './ui.tsx';
 
 const LAST_UID = 'cumin.uid';
 
@@ -91,10 +95,11 @@ function Home() {
     return () => window.removeEventListener('online', flush);
   }, []);
 
-  const [first, second] = hash.slice(1).split('/');
-  const tab = first && first in TABS ? (first as keyof typeof TABS) : 'plan';
+  const route = parseRoute(hash, account?.household?.mealTypes ?? []);
+  const tab = route.tab;
 
   useEffect(() => {
+    forgetReturn(tab);
     window.scrollTo(0, 0);
   }, [hash]);
 
@@ -121,14 +126,49 @@ function Home() {
   }
   if (!account.household) return <Onboarding onDone={load} />;
 
+  function planPage(household: Household, { slot }: Extract<Route, { tab: 'plan' }>) {
+    if (!slot) return <Plan monday={monday} onWeek={setMonday} household={household} />;
+    const { action, prefer, ...meal } = slot;
+    return <SlotPage slot={meal} action={action} prefer={prefer} household={household} onWeek={setMonday} />;
+  }
+
+  function recipesPage(household: Household, page: Extract<Route, { tab: 'recipes' }>) {
+    switch (page.page) {
+      case 'list':
+        return <Recipes mealTypes={household.mealTypes} />;
+      case 'add':
+        return <AddRecipe />;
+      case 'suggestions':
+        return <Suggestions />;
+      case 'draft':
+        return <DraftPage id={page.draftId} replaceId={page.replaceId} />;
+      case 'edit':
+        return <EditPage id={page.id} />;
+      case 'change':
+        return <ChangePage id={page.id} />;
+      case 'view':
+        return <RecipeView id={page.id} mealTypes={household.mealTypes} />;
+    }
+  }
+
+  function settingsPage(current: Account, household: Household, page: Extract<Route, { tab: 'settings' }>) {
+    if (page.page === 'reset' && current.admin) return <ResetPage id={page.householdId} ownHouseholdId={household.id} />;
+    if (page.page === 'template') {
+      return <TemplatePick weekday={page.weekday} mealType={page.mealType} mealTypes={household.mealTypes} />;
+    }
+    return <Settings account={current} reload={load} onSignOut={() => void signOut()} />;
+  }
+
   return (
     <>
       <main>
         <Install />
-        {tab === 'plan' && <Plan monday={monday} onWeek={setMonday} household={account.household} />}
-        {tab === 'grocery' && <Grocery monday={monday} onWeek={setMonday} userId={account.user.id} />}
-        {tab === 'recipes' && (second ? <RecipeView key={second} id={Number(second)} mealTypes={account.household.mealTypes} /> : <Recipes mealTypes={account.household.mealTypes} />)}
-        {tab === 'settings' && <Settings account={account} reload={load} onSignOut={() => void signOut()} />}
+        <Fragment key={hash}>
+          {route.tab === 'plan' && planPage(account.household, route)}
+          {route.tab === 'grocery' && <Grocery monday={monday} onWeek={setMonday} userId={account.user.id} />}
+          {route.tab === 'recipes' && recipesPage(account.household, route)}
+          {route.tab === 'settings' && settingsPage(account, account.household, route)}
+        </Fragment>
       </main>
       <nav className="tabs" aria-label="Sections">
         {Object.entries(TABS).map(([id, { title, icon }]) => (

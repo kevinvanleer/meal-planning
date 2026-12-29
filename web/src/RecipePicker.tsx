@@ -3,7 +3,7 @@ import { api } from './api.ts';
 import { label, PROVIDES } from './format.ts';
 import { caloriesLabel } from './nutrition.ts';
 import type { Course, MealType, Provides, Recipe } from './types.ts';
-import { Modal, Pending, useLoad } from './ui.tsx';
+import { Page, Pending, useLoad } from './ui.tsx';
 
 export function ProvidesTags({ recipe }: { recipe: Recipe }) {
   if (!recipe.provides.length) return null;
@@ -36,7 +36,8 @@ export function RecipePicker({
   exclude = [],
   prefer,
   onPick,
-  onClose,
+  back,
+  disabled = false,
 }: {
   title: string;
   mealType: MealType;
@@ -44,7 +45,8 @@ export function RecipePicker({
   exclude?: number[];
   prefer?: Provides;
   onPick: (recipe: Recipe) => void;
-  onClose: () => void;
+  back: string;
+  disabled?: boolean;
 }) {
   const { data, error, reload } = useLoad(() => api<{ recipes: Recipe[] }>('/recipes'), 'picker');
   const [query, setQuery] = useState('');
@@ -61,7 +63,7 @@ export function RecipePicker({
   );
   const matches = found?.sort((a, b) => fitsSlot(b) - fitsSlot(a));
   return (
-    <Modal title={title} onClose={onClose}>
+    <Page title={title} back={back}>
       <input type="search" aria-label="Search recipes" placeholder="Search recipes" value={query} onChange={(event) => setQuery(event.target.value)} />
       {course === 'side' && (
         <div className="chips filters" role="group" aria-label="Side provides">
@@ -77,7 +79,7 @@ export function RecipePicker({
       <ul className="list">
         {matches?.map((recipe) => (
           <li key={recipe.id}>
-            <button className="list-button" onClick={() => onPick(recipe)}>
+            <button className="list-button" disabled={disabled} onClick={() => onPick(recipe)}>
               <span>{recipe.name}</span>
               <small className="muted">{quickFacts(recipe)}</small>
               <ProvidesTags recipe={recipe} />
@@ -85,6 +87,6 @@ export function RecipePicker({
           </li>
         ))}
       </ul>
-    </Modal>
+    </Page>
   );
 }

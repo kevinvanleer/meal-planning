@@ -1,15 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Admin } from './Admin.tsx';
-import { api } from './api.ts';
+import { api, errorMessage } from './api.ts';
 import { authEnabled } from './auth.ts';
 import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, PROVIDES, weekdayName } from './format.ts';
 import { Choices } from './Interview.tsx';
 import { repeatOptions, repeatWeeksOf } from './interview.ts';
 import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
+import { onPlanChanged, planChanged, slotJob } from './jobs.ts';
 import { RecipePicker } from './RecipePicker.tsx';
-import { attempt } from './toast.ts';
+import { attempt, toast } from './toast.ts';
 import type { Account, Household, MealType, Recipe, TemplateDay } from './types.ts';
-import { Chips, Pending, useBusy, useLoad } from './ui.tsx';
+import { Chips, goTo, openPage, Pending, useBusy, useLoad, useReturn } from './ui.tsx';
 
 export function Settings({ account, reload, onSignOut }: { account: Account; reload: () => unknown; onSignOut: () => void }) {
   const change = async (work: () => Promise<unknown>) => {
@@ -196,7 +197,10 @@ function Template({ mealTypes }: { mealTypes: MealType[] }) {
     ]);
     return { days: templates.flatMap(({ days }) => days), recipes };
   }, `template:${mealTypes.join()}`);
-  const [picking, setPicking] = useState<TemplateDay | null>(null);
+  const pick = ({ weekday, mealType }: TemplateDay) =>
+    openPage(`settings/template/${weekday}/${mealType}`, 'settings/template', `#template-${weekday}-${mealType}`);
+  useEffect(() => onPlanChanged(() => void reload()), [reload]);
+  useReturn('settings/template', data !== undefined);
   const [busy, run] = useBusy();
   const labelled = mealTypes.length > 1;
   const save = ({ weekday, mealType }: TemplateDay, body: object) =>
@@ -223,7 +227,7 @@ function Template({ mealTypes }: { mealTypes: MealType[] }) {
   const choose = (day: TemplateDay, value: string) => {
     if (value === 'free') void save(day, { kind: 'free' });
     else if (value === 'off') void save(day, { kind: 'off', offReason: OFF_REASONS[0] });
-    else if (value === 'recipe') setPicking(day);
+    else if (value === 'recipe') pick(day);
     else {
       const [tagKind, tagValue] = value.split(':');
       void save(day, { kind: 'tag', tagKind, tagValue });
@@ -246,7 +250,7 @@ function Template({ mealTypes }: { mealTypes: MealType[] }) {
               {labelled && day.weekday === 0 && <h3>{label(day.mealType)}</h3>}
               <label>
                 {weekdayName(day.weekday)}
-                <select value={value} disabled={busy} onChange={(event) => choose(day, event.target.value)}>
+                <select id={`template-${day.weekday}-${day.mealType}`} value={value} disabled={busy} onChange={(event) => choose(day, event.target.value)}>
                   <option value="free">Anything</option>
                   <option value="recipe">{pinned ? pinned.name : 'A specific recipe…'}</option>
                   <option value="off">Not cooking</option>
@@ -260,7 +264,7 @@ function Template({ mealTypes }: { mealTypes: MealType[] }) {
                 </select>
               </label>
               {day.kind === 'recipe' && (
-                <button className="link" onClick={() => setPicking(day)}>
+                <button className="link" onClick={() => pick(day)}>
                   Change recipe
                 </button>
               )}
@@ -288,18 +292,41 @@ function Template({ mealTypes }: { mealTypes: MealType[] }) {
           <option key={reason} value={reason} />
         ))}
       </datalist>
-      {picking !== null && (
-        <RecipePicker
-          title={`Every ${weekdayName(picking.weekday)}${labelled ? ` ${picking.mealType}` : ''}`}
-          mealType={picking.mealType}
-          onClose={() => setPicking(null)}
-          onPick={(recipe) => {
-            setPicking(null);
-            void save(picking, { kind: 'recipe', recipeId: recipe.id });
-          }}
-        />
-      )}
     </section>
+  );
+}
+
+export function TemplatePick({ weekday, mealType, mealTypes }: { weekday: number; mealType: MealType; mealTypes: MealType[] }) {
+  const job = slotJob(`template:${weekday}:${mealType}`);
+  const busy = useSyncExternalStore(job.subscribe, job.get).since !== null;
+  useEffect(() => job.watch(), [job]);
+  const pin = (recipeId: number) =>
+    void job.run(
+      async () => {
+        try {
+          await api(`/template/${weekday}?mealType=${mealType}`, 'PUT', { kind: 'recipe', recipeId });
+          return true;
+        } finally {
+          planChanged();
+        }
+      },
+      {
+        describe: errorMessage,
+        settled: ({ error }, watched) => {
+          job.reset();
+          if (error) toast(error);
+          else if (watched) goTo('settings');
+        },
+      },
+    );
+  return (
+    <RecipePicker
+      title={`Every ${weekdayName(weekday)}${mealTypes.length > 1 ? ` ${mealType}` : ''}`}
+      back="settings"
+      disabled={busy}
+      mealType={mealType}
+      onPick={(recipe) => pin(recipe.id)}
+    />
   );
 }
 
