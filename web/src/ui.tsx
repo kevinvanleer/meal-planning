@@ -88,7 +88,7 @@ export function useBusy() {
   return [busy, run] as const;
 }
 
-export const Spinner = () => <span className="spinner" aria-hidden="true" />;
+const Spinner = () => <span className="spinner" aria-hidden="true" />;
 
 export function goTo(route: string): void {
   window.location.hash = route;
@@ -200,6 +200,19 @@ export function Chips({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+export function Choices<T>({ options, value, onChange }: { options: { value: T; title: string; detail: string }[]; value: T; onChange: (value: T) => void }) {
+  return (
+    <div className="stack">
+      {options.map((option) => (
+        <button key={option.title} className="choice" aria-pressed={value === option.value} onClick={() => onChange(option.value)}>
+          <strong>{option.title}</strong>
+          <span>{option.detail}</span>
+        </button>
+      ))}
     </div>
   );
 }

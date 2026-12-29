@@ -3,7 +3,7 @@ import { label, RESTRICTIONS } from './format.ts';
 import type { Member } from './types.ts';
 import { Chips } from './ui.tsx';
 
-export type MemberDraft = Omit<Member, 'id'>;
+type MemberDraft = Omit<Member, 'id'>;
 
 export const emptyMember: MemberDraft = { name: '', restrictions: [], usuallyEats: true };
 

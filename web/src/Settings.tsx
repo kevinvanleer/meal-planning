@@ -3,14 +3,13 @@ import { Admin } from './Admin.tsx';
 import { api, errorMessage } from './api.ts';
 import { authEnabled } from './auth.ts';
 import { CUISINES, label, MEAL_TYPES, METHODS, OFF_REASONS, PROVIDES, weekdayName } from './format.ts';
-import { Choices } from './Interview.tsx';
-import { repeatOptions, repeatWeeksOf } from './interview.ts';
+import { repeatOptions, repeatWeeksOf } from './repeats.ts';
 import { emptyMember, MemberCard, MemberFields } from './Members.tsx';
 import { onPlanChanged, planChanged, slotJob } from './jobs.ts';
 import { RecipePicker } from './RecipePicker.tsx';
 import { attempt, toast } from './toast.ts';
 import type { Account, Household, MealType, Recipe, TemplateDay } from './types.ts';
-import { Chips, goTo, openPage, Pending, useBusy, useLoad, useReturn } from './ui.tsx';
+import { Chips, Choices, goTo, openPage, Pending, useBusy, useLoad, useReturn } from './ui.tsx';
 
 export function Settings({ account, reload, onSignOut }: { account: Account; reload: () => unknown; onSignOut: () => void }) {
   const change = async (work: () => Promise<unknown>) => {

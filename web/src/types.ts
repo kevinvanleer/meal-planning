@@ -1,4 +1,4 @@
-export type User = { id: number; email: string; displayName: string | null; householdId: number | null };
+type User = { id: number; email: string; displayName: string | null; householdId: number | null };
 
 export type MealType = 'breakfast' | 'lunch' | 'dinner';
 
@@ -13,7 +13,7 @@ export type Household = {
   preferences?: Preferences;
 };
 
-export type Variety = 'familiar' | 'mix' | 'adventurous';
+type Variety = 'familiar' | 'mix' | 'adventurous';
 
 export type Preferences = {
   proteins?: string[];

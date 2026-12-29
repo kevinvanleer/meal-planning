@@ -1,4 +1,4 @@
-export type JobState<T> = { since: number | null; note: string; result: T | null; error: string | null };
+type JobState<T> = { since: number | null; note: string; result: T | null; error: string | null };
 
 type RunOptions<T> = {
   note?: string;
@@ -7,8 +7,6 @@ type RunOptions<T> = {
 };
 
 export type Candidate = { title: string; url: string; summary: string; course: 'main' | 'side' };
-
-export type BuildResult = { offer: true } | { offer: false; recipes: number; planned: boolean };
 
 export function createJob<T>() {
   const idle: JobState<T> = { since: null, note: '', result: null, error: null };
@@ -37,9 +35,6 @@ export function createJob<T>() {
       generation += 1;
       set(idle);
     },
-    progress(note: string) {
-      set({ ...state, note });
-    },
     async run(work: (alive: () => boolean) => Promise<T>, { note = '', describe, settled }: RunOptions<T>) {
       if (state.since !== null) return;
       const mine = generation;
@@ -61,7 +56,6 @@ export type Job<T> = ReturnType<typeof createJob<T>>;
 
 export const addJob = createJob<number>();
 export const suggestJob = createJob<{ candidates: Candidate[]; empty: boolean }>();
-export const buildJob = createJob<BuildResult>();
 
 const importJobs = new Map<string, Job<number>>();
 
@@ -179,7 +173,6 @@ export function resetJobs(): void {
   shared.clear();
   addJob.reset();
   suggestJob.reset();
-  buildJob.reset();
   for (const job of importJobs.values()) job.reset();
   importJobs.clear();
   for (const job of draftJobs.values()) job.reset();
