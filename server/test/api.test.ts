@@ -513,16 +513,23 @@ describe('recipe drafts', () => {
     assert.equal((await ok(DAD, 'GET', '/recipes')).recipes.length, before + 1);
 
     assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'less sugar' }), 404);
-    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`), 404);
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`, { version: draft.version }), 404);
 
     const amended = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/amend`, { request: 'less sugar' });
+    assert.deepEqual(await ok(DAD, 'GET', `/recipes/drafts/${draft.id}`), { ...amended, note: null });
+    assert.equal(await status(NEIGHBOR, 'GET', `/recipes/drafts/${draft.id}`), 404);
     assert.equal(amended.amendmentsLeft, 9);
     assert.ok(amended.recipe.name.endsWith('(less sugar)'));
 
-    const saved = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`);
+    assert.notEqual(amended.version, draft.version);
+    const imports = async () => (await pool.query('SELECT 1 FROM import_log')).rowCount;
+    const used = await imports();
+    assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { version: draft.version }), 409);
+    assert.equal(await imports(), used);
+    const saved = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { version: amended.version });
     assert.deepEqual([saved.name, saved.generated, saved.sourceUrl], [amended.recipe.name, true, null]);
     assert.equal((await ok(DAD, 'GET', `/recipes/${typed.id}`)).name, 'Pork Tenderloin Marinade');
-    assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/save`), 404);
+    assert.equal(await status(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { version: amended.version }), 404);
   });
 
   it('stops after ten amendments and refuses requests that are not food', async () => {
@@ -548,8 +555,8 @@ describe('recipe drafts', () => {
     await ok(DAD, 'PATCH', `/recipes/${stew}`, { rating: 5 });
     const count = (await ok(DAD, 'GET', '/recipes')).recipes.length;
     const draft = await ok(DAD, 'POST', '/recipes/drafts', { request: 'grilled', fromRecipeId: stew });
-    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`, { replaceRecipeId: stew }), 404);
-    const replaced = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { replaceRecipeId: stew });
+    assert.equal(await status(NEIGHBOR, 'POST', `/recipes/drafts/${draft.id}/save`, { version: draft.version, replaceRecipeId: stew }), 404);
+    const replaced = await ok(DAD, 'POST', `/recipes/drafts/${draft.id}/save`, { version: draft.version, replaceRecipeId: stew });
     assert.deepEqual([replaced.id, replaced.name, replaced.rating], [stew, 'Grill Stew (grilled)', 5]);
     assert.ok(replaced.ingredients.some((ingredient: any) => ingredient.original === '1 cup grilled'));
     assert.equal((await ok(DAD, 'GET', '/recipes')).recipes.length, count);

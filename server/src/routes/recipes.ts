@@ -41,7 +41,7 @@ const recipeEdit = recipeCreate.omit({ course: true }).extend({
   tips: z.array(z.string().trim().min(1).max(2000)).max(50).default([]),
   method: z.enum(METHODS).optional(),
 });
-const draftSave = z.object({ replaceRecipeId: idSchema.optional() });
+const draftSave = z.object({ version: z.string().length(32), replaceRecipeId: idSchema.optional() });
 const recipePatch = z.object({
   name: recipeName.optional(),
   rating: z.number().int().min(1).max(5).nullable().optional(),
@@ -93,18 +93,28 @@ async function recipesNamedIn(householdId: number, request: string, fromRecipeId
   return found.filter((recipe) => recipe !== undefined).map(baseOf);
 }
 
-type Draft = { id: number; recipe: RawRecipe; amendments: number; override: boolean };
+type Draft = { id: number; recipe: RawRecipe; amendments: number; override: boolean; version: string };
 
-const presentDraft = ({ id, recipe, amendments }: Omit<Draft, 'override'>, note: string | null = null) => ({
+const presentDraft = ({ id, recipe, amendments, version }: Omit<Draft, 'override'>, note: string | null = null) => ({
   id,
   recipe,
+  version,
   note,
   amendmentsLeft: AMENDMENTS_PER_DRAFT - amendments,
 });
 
+async function storeDraft(id: number, recipe: RawRecipe): Promise<string> {
+  const { rows } = await pool.query<{ version: string }>(
+    'UPDATE recipe_drafts SET recipe = $2 WHERE id = $1 RETURNING md5(recipe::text) AS version',
+    [id, JSON.stringify(recipe)],
+  );
+  if (!rows[0]) fail(404, 'not_found');
+  return rows[0].version;
+}
+
 async function loadDraft(householdId: number, id: number): Promise<Draft> {
   const { rows } = await pool.query<Draft>(
-    'SELECT id, recipe, amendments, override FROM recipe_drafts WHERE household_id = $1 AND id = $2',
+    'SELECT id, recipe, amendments, override, md5(recipe::text) AS version FROM recipe_drafts WHERE household_id = $1 AND id = $2',
     [householdId, id],
   );
   if (!rows[0]) fail(404, 'not_found');
@@ -268,8 +278,14 @@ export function recipeRoutes(importer: Importer) {
     });
     const profile = await loadProfile(householdId);
     const { recipe, note } = await callImporter(() => importer.draftRecipe(request, profile, course, { basedOn }));
-    await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [draftId, JSON.stringify(recipe)]);
-    return c.json(presentDraft({ id: draftId, recipe, amendments: 0 }, note), 201);
+    const version = await storeDraft(draftId, recipe);
+    return c.json(presentDraft({ id: draftId, recipe, amendments: 0, version }, note), 201);
+  });
+
+  app.get('/recipes/drafts/:id', async (c) => {
+    const draft = await loadDraft(c.get('householdId'), readParam(c, 'id', idSchema));
+    if (!draft.recipe.name) fail(404, 'not_found');
+    return c.json(presentDraft(draft));
   });
 
   app.post('/recipes/drafts/:id/amend', async (c) => {
@@ -291,23 +307,30 @@ export function recipeRoutes(importer: Importer) {
         override: draft.override || override,
       }),
     );
-    await pool.query('UPDATE recipe_drafts SET recipe = $2 WHERE id = $1', [id, JSON.stringify(recipe)]);
-    return c.json(presentDraft({ id, recipe, amendments: draft.amendments + 1 }, note));
+    const version = await storeDraft(id, recipe);
+    return c.json(presentDraft({ id, recipe, amendments: draft.amendments + 1, version }, note));
   });
 
   app.post('/recipes/drafts/:id/save', async (c) => {
     const id = readParam(c, 'id', idSchema);
-    const { replaceRecipeId } = await readBody(c, draftSave);
+    const { version, replaceRecipeId } = await readBody(c, draftSave);
     const householdId = c.get('householdId');
     const draft = await loadDraft(householdId, id);
     if (!draft.recipe.name) fail(404, 'not_found');
+    if (draft.version !== version) fail(409, 'draft_changed');
     if (replaceRecipeId && !(await ownsRecipe(pool, householdId, replaceRecipeId))) fail(404, 'not_found');
     await reserveImport(householdId, 'generated');
     const enriched = await callImporter(() => importer.enrich(draft.recipe));
     const recipeId = await tx(async (client) => {
       await lockHousehold(client, householdId);
-      const claimed = await client.query('DELETE FROM recipe_drafts WHERE household_id = $1 AND id = $2', [householdId, id]);
-      if (claimed.rowCount === 0) fail(404, 'not_found');
+      const claimed = await client.query(
+        'DELETE FROM recipe_drafts WHERE household_id = $1 AND id = $2 AND md5(recipe::text) = $3',
+        [householdId, id, version],
+      );
+      if (claimed.rowCount === 0) {
+        const left = await client.query('SELECT 1 FROM recipe_drafts WHERE household_id = $1 AND id = $2', [householdId, id]);
+        fail(left.rowCount === 0 ? 404 : 409, left.rowCount === 0 ? 'not_found' : 'draft_changed');
+      }
       if (replaceRecipeId) {
         if (!(await replaceRecipe(client, householdId, replaceRecipeId, enriched))) fail(404, 'not_found');
         await syncUpcomingLists(client, householdId);
